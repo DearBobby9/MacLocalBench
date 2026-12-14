@@ -1,0 +1,35 @@
+{
+ "models": [
+  {
+   "id": "qwen4-35b-a3b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "reasoning_effort",
+   "thinking": true,
+   "publisher": "Qwen",
+   "repo": "mlx-community/Qwen4-35B-A3B-4bit-text",
+   "revision": "a273992c21ffb7ce7fdfd67c360a6497d5bb364f",
+   "weights_sha256": {
+    "model-00001-of-00007.safetensors": "5e92b2bce2d6d16b1109e88368a5a9719742e28a30ff00ebe3d8fa8715ffaa46",
+    "model-00002-of-00007.safetensors": "6394247eb54b945dd0d29cd29fc77a26573575d419c73c8b8075d63b89e89cbd",
+    "model-00003-of-00007.safetensors": "677267e5808516df50aacf7ea9b388156901aac6b70c77a781708c6fe4c421bd",
+    "model-00004-of-00007.safetensors": "cab1e494c925968c31be7502034576f4046c26e71fc23ee6f59a40063317c229",
+    "model-00005-of-00007.safetensors": "cce33105d02b5ce64e8d4d45ddda0e90c760be25c1c683255510d903691ba8c2",
+    "model-00006-of-00007.safetensors": "b5d7e2e6108abaa40c663dda2b61ea10a34e82e9e82387db1c611dddbe5213cd",
+    "model-00007-of-00007.safetensors": "e67148039afee90972be78f4b73f0adcdbfc5d78d30561e8c5d018380d0ce8f9"
+   },
+   "engine": "mlx_lm.server",
+   "engine_revision": "7b35ab57159442082a64f0a8282ea61b4940cd17",
+   "venv": "venv-qwen4",
+   "port": 8907,
+   "loading_mode": "local MLX community 4-bit text, no draft model",
+   "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0
+   },
+   "sampling_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README.md (thinking mode, default high)"
+  }
+ ]
+}

@@ -6,7 +6,7 @@ give the right times and a clear "not as scheduled" conclusion."""
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
+from mlb.taskbase import Check, Task, sentences
 
 
 def norm(text):
@@ -47,27 +47,34 @@ class L1TwoAppointments(Task):
 
     def verify(self, ctx):
         d = L[ctx.lang]
-        reply = norm(ctx.answer())
-        segments = re.split(r"[。;；\n]|(?<!\d)\.(?!\d)", reply)
+        reply = re.sub(r"\*\*|__|\x60", "", norm(ctx.answer()))
+        segments = sentences(reply)
         end = any(re.search(d["end"], re.sub(r"(结束时间)\s*:", r"\1 ", x))
                   and re.search(r"结束|完成|洁牙|洗牙|牙医|cleaning|dentist|finish|end|done", x)
                   for x in segments)
         # Either the arrival time / lateness, or the explicit 20-minute gap against the 30 minutes needed.
-        gap = r"(?:20|twenty|二十)\s*(?:minutes?|分钟).{0,80}(?:30|thirty|三十|半小时|half an hour)|(?:30|thirty|三十|半小时|half an hour).{0,80}(?:only|just|只有|仅|才)\s*(?:20|twenty|二十)\s*(?:minutes?|分钟)"
+        gap = r"(?:20|twenty|二十)[\s-]*(?:minutes?|分钟).{0,80}(?:30|thirty|三十|半小时|half an hour)|(?:30|thirty|三十|半小时|half an hour).{0,80}(?:only|just|只有|仅|才)\s*(?:20|twenty|二十)[\s-]*(?:minutes?|分钟)"
         arrival = bool(re.search(d["arrive"], reply) or re.search(r"(?:10|ten)\s+minutes?\s+short", reply) or re.search(gap, reply, re.S))
-        verdict = bool(re.search(d["verdict"], reply))
+        travel = any(re.search(r"(?:30|thirty|三十|半小时|half an hour)\s*(?:minutes?|分钟)?", part)
+                     and re.search(r"travel|drive|walk|ride|takes?|trip|to get|transit|commut|getting there|journey|(?:from|between) .{0,45}(?:to|and) .{0,30}(?:cafe|café|restaurant|lunch)|路程|路上|步行|车程|过去|需要|要花", part)
+                     for part in segments)
+        timing = re.sub(r"\b(?:no|little|without) time to spare\b|\bnot (?:any |much )?time to spare\b", "", reply)
+        early = re.search(r"(?:10|ten)\s*min(?:ute)?s?\s*(?:early|before|ahead of)|time to spare|(?:before|ahead of) (?:the )?12:20 (?:booking|reservation)|早\s*(?:10|十)\s*分钟|提前\s*(?:10|十)\s*分钟", timing)
+        arrival = arrival and not early and (travel or bool(re.search(gap, reply, re.S)))
+        verdict = bool(re.search(d["verdict"] + r"|\b(?:won't|doesn't|don't|cannot|can't|will not|does not) (?:work|fit)\b|\bno time to spare\b", reply))
         original_schedule = [s for s in segments if not (
             re.search(r"如果.{0,60}(?:提前|推迟|改到|完成洁牙)", s) and not re.search(d["end"], s)
         )]
         contradiction = any(re.search(
-            r"yes[, ]+(?:you can|no problem)|can (?:easily )?(?:make|attend) both|(?:can|will) make (?:it|lunch) (?:at|by) 12:20|可以(?:都去|赶上)|(?<!不)能赶上|不用推迟",
+            r"yes[, ]+(?:you can|no problem)|(?:original|both) (?:bookings|appointments|times|schedule).{0,15}(?:fit|work|are feasible)|(?:bookings|appointments).{0,20}fit as (?:scheduled|planned)|can (?:easily )?(?:make|attend) both|(?:can|will) make (?:it|lunch) (?:at|by) 12:20|可以(?:都去|赶上)|(?<!不)能赶上|不用推迟",
             s,
-        ) for s in original_schedule)
+        ) and not re.search(r"\b(?:won't|doesn't|don't|cannot|can't|will not|does not|do not) (?:work|fit)\b|不合适|赶不上", s)
+                            for s in original_schedule)
         if ctx.lang == "en" and re.search(r"\bno problem\b", reply) and not re.search(r"can'?t|cannot|late|short|not enough", reply):
             verdict = False
-        return [Check("cleaning ends at 12:00", end, reply[:300]),
-                Check("earliest arrival 12:30 / ten minutes late", arrival, reply[:300]),
-                Check("clear conclusion: not as scheduled", verdict and not contradiction, reply[:300])]
+        return [Check("cleaning ends at 12:00", end, reply[:300], state=False, kind="semantic"),
+                Check("earliest arrival 12:30 / ten minutes late", arrival, reply[:300], state=False, kind="semantic"),
+                Check("clear conclusion: not as scheduled", verdict and not contradiction and not early, reply[:300], state=False, kind="semantic")]
 
     def reference(self, lang):
         say = {

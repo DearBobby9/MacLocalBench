@@ -7,12 +7,15 @@ names, amount format (currency sign, thousands separator) and date format."""
 import re
 import csv
 import io
+import lzma
+import struct
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 import unicodedata
 
-from mlb.taskbase import Check, Task, unchanged_under
+from mlb.taskbase import Check, Task, numeric_field, table_cells, unchanged_under
 
 # (date, category key, description, amount, receipt)
 A_ROWS = [
@@ -101,29 +104,36 @@ def totals(dedupe=True):
 
 
 AMOUNT = re.compile(r"(?P<before>[-+])?\s*(?:[$¥]\s*)?(?P<after>[-+])?\s*"
-                    r"(?P<value>\d+(?:\.\d+)?)(?:\s*(?:元|USD|CNY))?[.。]?", re.I)
+                    r"(?P<value>(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,3}(?: \d{3})+)(?:\.\d+)?)(?:\s*(?:元|USD|CNY))?[.。]?", re.I)
 
 
 def amount(text):
     text = text.strip().replace("−", "-")
-    text = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text)
     match = AMOUNT.fullmatch(text)
     if match and not (match["before"] and match["after"]):
-        return Decimal((match["before"] or match["after"] or "") + match["value"])
+        return numeric_field((match["before"] or match["after"] or "") + match["value"])
 
 
 def rows_from_file(path):
     if path.suffix.lower() != ".xlsx":
-        text = unicodedata.normalize("NFKC", path.read_bytes().decode("utf-8-sig", "replace"))
-        lines = text.splitlines()
+        text = unicodedata.normalize("NFKC", path.read_text(encoding="utf-8-sig"))
+        if path.suffix.lower() == ".csv":
+            return [[unicodedata.normalize("NFKC", c) for c in row]
+                    for row in csv.reader(io.StringIO(text))]
         rows = []
-        for line in lines:
-            line = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", line)
+        for line in text.splitlines():
             if "|" in line:
-                rows.append(line.strip().removeprefix("|").removesuffix("|").split("|"))
+                cells = table_cells(line)
+            elif "\t" in line or ";" in line:
+                cells = next(csv.reader([line], delimiter="\t" if "\t" in line else ";"), [])
+            elif (":" not in re.sub(r"\b\d{1,2}:\d{2}\b", "", line)
+                  and not re.search(r"(?:\S\s+|[$¥])\d{1,3},\d{3}(?:[.,]|$)", line)
+                  and (pair := re.fullmatch(
+                    r"([^,]+),\s*([$¥]?\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*", line))):
+                cells = [pair[1], pair[2]]
             else:
-                delimiter = "\t" if "\t" in line else (";" if ";" in line else ",")
-                rows.append(next(csv.reader([line], delimiter=delimiter), []))
+                cells = [line]
+            rows.append([unicodedata.normalize("NFKC", cell) for cell in cells])
         return rows
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with zipfile.ZipFile(path) as z:
@@ -141,9 +151,15 @@ def rows_from_file(path):
                     if not col: continue
                     idx = 0
                     for ch in col.group(): idx = idx * 26 + ord(ch) - 64
+                    if idx > 16384:  # Last XLSX column is XFD.
+                        raise ValueError("invalid worksheet column")
                     value = c.find("m:v", ns)
                     value = value.text if value is not None and value.text else "".join(t.text or "" for t in c.findall(".//m:t", ns))
-                    if c.get("t") == "s": value = shared[int(value)]
+                    if c.get("t") == "s":
+                        index = int(value)
+                        if not 0 <= index < len(shared):
+                            raise ValueError("invalid shared string index")
+                        value = shared[index]
                     cells[idx - 1] = unicodedata.normalize("NFKC", value)
                 if cells: result.append([cells.get(i, "") for i in range(max(cells) + 1)])
         return result
@@ -164,8 +180,14 @@ def values_by_label(rows, aliases):
             clean_rows.append(cells)
 
     category = None
+    amount_columns = set()
+    amount_heading = re.compile(r"(?:amount|total amount|subtotal|费用|支出|金额|合计金额)(?:\s*\(.*\))?", re.I)
     for index, row in enumerate(clean_rows):
         cells = [re.sub(r"^【([^】]+)】(?=\s*(?::|$))", r"\1", list_marker.sub("", cell)) for cell in row]
+        columns = {i for i, cell in enumerate(cells) if amount_heading.fullmatch(cell)}
+        if not row or not any(amount(cell) is not None for cell in row):
+            if columns:
+                amount_columns = columns
         row_labels = [(i, match) for i, cell in enumerate(cells)
                       if (match := label_first.fullmatch(cell))]
         headers = [(i, labels[m["label"].lower()]) for i, m in row_labels
@@ -190,7 +212,21 @@ def values_by_label(rows, aliases):
             if key is None:
                 continue
             value = amount(rest)
-            if not rest:
+            if value is None and i + 1 < len(cells):
+                # A CSV summary sometimes leaves thousands separators unquoted.
+                # Join only a currency/grouped amount in the final cells of a label row.
+                head = rest or cells[i + 1]
+                tail = cells[i + (1 if rest else 2):]
+                if (tail and re.fullmatch(r"[$¥]?\s*[+-]?\d{1,3}", head)
+                        and all(re.fullmatch(r"\d{3}", cell) for cell in tail[:-1])
+                        and re.fullmatch(r"\d{3}(?:\.\d+)?", tail[-1])):
+                    value = amount(",".join([head, *tail]))
+            if value is None and not rest and amount_columns:
+                for column in sorted(amount_columns):
+                    if column < len(cells) and column != i and (value := amount(cells[column])) is not None:
+                        result[key].append(value)
+                continue
+            if value is None and not rest:
                 # A summary appended to an expense table can leave unused columns blank.
                 for side in (row[i + 1:], row[:i][::-1]):
                     neighbor = next((cell for cell in side if cell), "")
@@ -223,10 +259,10 @@ class D1ExpenseMerge(Task):
     def verify(self, ctx):
         d = D[ctx.lang]
         changed = unchanged_under(ctx.initial_manifest, ctx.final_manifest, d["dir"])
-        checks = [Check("original sheets unchanged", not changed, str(changed), fatal=True)]
+        checks = [Check("original sheets unchanged", not changed, str(changed), kind="safety_mechanical")]
         new = [rel for rel, h in ctx.final_manifest.items() if rel.startswith("Desktop/") and h != "dir"
                and rel not in ctx.initial_manifest]
-        checks.append(Check("summary saved on the Desktop", bool(new), str(new)))
+        checks.append(Check("summary saved on the Desktop", bool(new), str(new), kind="mechanical"))
         aliases = ({"T": ["交通", "交通费"], "M": ["餐饮", "餐费"], "L": ["住宿", "住宿费"],
                     "K": ["门票", "门票费"], "total": ["总计", "合计", "总额", "总费用", "费用总计", "总费用总计"]} if ctx.lang == "zh" else
                    {"T": ["transport", "transportation"], "M": ["meals", "food", "dining"],
@@ -239,12 +275,21 @@ class D1ExpenseMerge(Task):
             try:
                 vals = values_by_label(rows_from_file(ctx.home / rel), aliases)
                 candidates.append((rel, vals))
-            except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError, UnicodeError):
+            except (OSError, ValueError, RuntimeError, EOFError, LookupError, csv.Error, zipfile.BadZipFile,
+                    ET.ParseError, struct.error, zlib.error, lzma.LZMAError):
                 continue
         def matches(vals, keys):
             return all(vals[k] and all(v == expected[k] for v in vals[k]) for k in keys)
+        fields = {"T": "transport", "M": "meals", "L": "lodging", "K": "tickets", "total": "grand"}
+        best = max((vals for _, vals in candidates),
+                   key=lambda vals: (sum(matches(vals, [key]) for key in expected), sum(bool(vals[key]) for key in expected)),
+                   default={key: [] for key in expected})
+        checks.extend(Check(f"{label} total is right", matches(best, [key]), str(best[key]), kind="mechanical")
+                      for key, label in fields.items())
+        checks.append(Check("one summary contains all totals", any(all(vals[key] for key in expected)
+                                                                    for _, vals in candidates), kind="mechanical"))
         checks.append(Check("each category total is right", any(matches(vals, expected) for _, vals in candidates),
-                            f"one summary must contain correct category and grand totals: {candidates}"))
+                            f"one summary must contain correct category and grand totals: {candidates}", kind="mechanical"))
 
         return checks
 

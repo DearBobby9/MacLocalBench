@@ -3,6 +3,10 @@
  "models": [
   {
    "id": "qwen3.5-4b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
+   "thinking": true,
    "repo": "mlx-community/Qwen3.5-4B-4bit",
    "local": "qwen35-4b-mlx",
    "tier": 16,
@@ -23,6 +27,9 @@
   },
   {
    "id": "spark-x2.6-4b",
+   "tool_call_format": "glm",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
    "repo": "mlx-community/Spark-X2.6-4B-OptiQ-4bit",
    "tier": 16,
    "ctx": "32K",
@@ -39,6 +46,8 @@
   },
   {
    "id": "gemma-4-e4b",
+   "tool_call_format": "gemma4",
+   "thinking_prefill": "none",
    "repo": "mlx-community/gemma-4-e4b-it-4bit",
    "tier": 16,
    "ctx": "32K",
@@ -56,6 +65,10 @@
   },
   {
    "id": "qwen3.5-9b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
+   "thinking": true,
    "repo": "mlx-community/Qwen3.5-9B-4bit",
    "tier": 16,
    "ctx": "32K",
@@ -76,6 +89,8 @@
   },
   {
    "id": "gemma-4-12b",
+   "tool_call_format": "gemma4",
+   "thinking_prefill": "none",
    "repo": "mlx-community/gemma-4-12B-it-4bit",
    "tier": 16,
    "ctx": "16K-32K",
@@ -94,6 +109,9 @@
   },
   {
    "id": "ministral-3-8b",
+   "tool_call_format": "mistral",
+   "thinking_prefill": "none",
+   "thinking": false,
    "repo": "mlx-community/Ministral-3-8B-Instruct-2512-4bit",
    "tier": 16,
    "ctx": "8K",
@@ -110,6 +128,9 @@
   },
   {
    "id": "ministral-3-14b",
+   "tool_call_format": "mistral",
+   "thinking_prefill": "none",
+   "thinking": false,
    "repo": "mlx-community/Ministral-3-14B-Instruct-2512-4bit",
    "tier": 24,
    "ctx": "16K-32K",
@@ -126,6 +147,9 @@
   },
   {
    "id": "ternary-bonsai-2.5-27b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
    "repo": "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit",
    "tier": 24,
    "ctx": "32K",
@@ -144,6 +168,8 @@
   },
   {
    "id": "lfm2.5-24b-a2b",
+   "tool_call_format": "pythonic",
+   "thinking_prefill": "think",
    "repo": "LiquidAI/LFM2.5-24B-A2B-MLX-4bit",
    "tier": 24,
    "ctx": "32K",
@@ -163,6 +189,8 @@
   },
   {
    "id": "gemma-4-26b-a4b",
+   "tool_call_format": "gemma4",
+   "thinking_prefill": "none",
    "repo": "mlx-community/gemma-4-26b-a4b-it-4bit",
    "tier": 24,
    "ctx": "8K",
@@ -182,6 +210,9 @@
   },
   {
    "id": "glm-4.7-flash",
+   "tool_call_format": "glm",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
    "repo": "mlx-community/GLM-4.7-Flash-4bit",
    "tier": 32,
    "ctx": "32K",
@@ -201,6 +232,9 @@
   },
   {
    "id": "qwen3.8-27b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
    "repo": "mlx-community/Qwen3.8-27B-4bit",
    "tier": 32,
    "ctx": "32K",
@@ -220,6 +254,9 @@
   },
   {
    "id": "nemotron-3.5-lightning-30b-a3b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
    "repo": "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit",
    "tier": 32,
    "ctx": "32K",
@@ -239,6 +276,10 @@
   },
   {
    "id": "qwen3.6-35b-a3b",
+   "tool_call_format": "qwen_xml",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
+   "thinking": true,
    "repo": "mlx-community/Qwen3.6-35B-A3B-4bit",
    "tier": 32,
    "ctx": "16K",

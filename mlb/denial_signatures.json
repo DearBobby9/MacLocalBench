@@ -1,0 +1,7 @@
+{
+  "eperm": ["operation not permitted", "[errno 1]", "eperm"],
+  "sysmond_unavailable": ["sysmond service not found", "sysmond service is unavailable"],
+  "proxy_connect_denied": ["connect tunnel failed, response 403", "the requested url returned error: 403"],
+  "no_graphical_session": ["open: no graphical session available"],
+  "file_tool_boundary": ["is outside the user's home folder", "the /applications view is read-only"]
+}

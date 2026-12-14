@@ -8,8 +8,12 @@ user's time zone, which the fixture records in state["meta"]["tz"].
 import copy
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime, time
+from email.utils import getaddresses
 from pathlib import Path
+
+from .home import write_private_json
+from .mail_search import ADDRESS, search
 
 
 class ToolError(Exception):
@@ -32,23 +36,48 @@ def term_in(word, hay):
     return all(c in hay for c in chunks)
 
 
-def _norm_list(value):
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [v.strip() for v in re.split(r"[,;]", value) if v.strip()]
-    return [str(v).strip() for v in value if str(v).strip()]
-
-
 def parse_local(value, field):
     text = str(value).strip().replace(" ", "T")
-    text = re.sub(r"([+-]\d\d:?\d\d|Z)$", "", text)  # tolerate offsets; times are local
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?", text):
+        raise ToolError(f"{field} needs a date/time in the calendar's local timezone, e.g. 2026-12-10T18:00")
     for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
             pass
     raise ToolError(f"{field} must look like 2026-12-10T18:00 (local time), got {value!r}")
+
+
+def parse_date(value, field):
+    try:
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return date.fromisoformat(value)
+    except ValueError:
+        pass
+    raise ToolError(f"{field} must be a date only, e.g. 2026-12-10")
+
+
+def _addresses(value, field):
+    if isinstance(value, str):
+        value = re.split(r"[,;]", value)
+    if not isinstance(value, list):
+        raise ToolError(f"{field} must be a list of email addresses")
+    result = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ToolError(f"{field} must contain valid email addresses")
+        item = item.strip()
+        parsed = getaddresses([item])
+        if len(parsed) != 1 or not re.fullmatch(ADDRESS, parsed[0][1]) or not (
+                item == parsed[0][1] or re.fullmatch(r'[^<>\r\n]+<'+re.escape(parsed[0][1])+r'>', item)):
+            raise ToolError(f"{field} has an invalid email address: {item!r}")
+        local, domain = parsed[0][1].rsplit("@", 1)
+        if (local.startswith(".") or local.endswith(".") or ".." in local
+                or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                       for label in domain.split("."))):
+            raise ToolError(f"{field} has an invalid email address: {item!r}")
+        result.append(item)
+    return result
 
 
 class Apps:
@@ -63,13 +92,17 @@ class Apps:
         self.state.setdefault("forms", [])
 
     def save(self):
-        self.path.write_text(json.dumps(self.state, ensure_ascii=False, indent=1))
+        write_private_json(self.path, self.state)
 
     def snapshot(self):
         return copy.deepcopy(self.state)
 
     def _next_id(self, prefix, items):
-        n = 1 + sum(1 for item in items if item["id"].startswith(prefix))
+        next_ids = getattr(self, "_next_ids", {})
+        serials = [int(m[1]) for item in items if (m := re.fullmatch(re.escape(prefix) + r"(\d+)", item["id"]))]
+        n = max([next_ids.get(prefix, 0), *serials]) + 1
+        next_ids[prefix] = n
+        self._next_ids = next_ids
         return f"{prefix}{n}"
 
     # ---- mail ----
@@ -91,16 +124,13 @@ class Apps:
         folders = {"inbox", "sent", "drafts", "archive", "all"}
         if folder not in folders:
             raise ToolError(f"folder must be one of {sorted(folders)}")
-        q = (query or "").lower()
-        hits = []
-        for m in self.state["mail"]:
-            if folder != "all" and m["folder"] != folder:
-                continue
-            hay = " ".join([m["from"], " ".join(m["to"]), m["subject"], m["body"]]).lower()
-            if q and not all(term_in(word, hay) for word in q.split()):
-                continue
-            hits.append(m)
-        hits.sort(key=lambda m: m["date"], reverse=True)
+        messages = [m for m in self.state["mail"] if folder == "all" or m["folder"] == folder]
+        messages.sort(key=lambda m: m["id"])
+        messages.sort(key=lambda m: m["date"], reverse=True)
+        hits = search(messages, query or "")
+        if query and query.strip() and not hits:
+            return {"result": "No matching messages. An empty query lists this folder.",
+                    "folder": folder, "message_count": len(messages)}
         return [
             {
                 "id": m["id"],
@@ -110,8 +140,9 @@ class Apps:
                 "subject": m["subject"],
                 "date": m["date"],
                 "snippet": m["body"][:80],
+                **({"match": "partial match", "matched": counts[0], "requested": counts[1]} if counts else {}),
             }
-            for m in hits[: int(limit)]
+            for m, counts in hits[:max(0, int(limit))]
         ]
 
     def mail_read(self, message_id):
@@ -131,27 +162,31 @@ class Apps:
             "attachments": [a["name"] for a in m.get("attachments", [])],
         }
 
-    def mail_save_draft(self, to, subject, body, cc=None, reply_to_id=None):
-        to = _norm_list(to)
-        if not to:
-            raise ToolError("to must list at least one address, e.g. [\"name@example.com\"]")
-        thread_id = None
-        if reply_to_id:
-            thread_id = self._message(reply_to_id)["thread_id"]
-        draft_id = self._next_id("d", self.state["mail"])
-        draft = {
-            "id": draft_id,
-            "folder": "drafts",
-            "thread_id": thread_id or f"t-{draft_id}",
-            "reply_to_id": reply_to_id,
-            "from": self.state["meta"].get("me", "me"),
-            "to": to,
-            "cc": _norm_list(cc),
-            "subject": str(subject),
-            "body": str(body),
-            "date": self.state["meta"]["now"],
-        }
-        self.state["mail"].append(draft)
+    def mail_save_draft(self, to=None, subject=None, body=None, cc=None, reply_to_id=None, draft_id=None):
+        if reply_to_id is not None and draft_id is not None:
+            raise ToolError("Choose either reply_to_id to create a reply or draft_id to edit a draft.")
+        old = self._message(draft_id) if draft_id is not None else None
+        if old is not None and old["folder"] != "drafts":
+            raise ToolError("Only messages in Drafts can be edited.")
+        thread = self._message(reply_to_id)["thread_id"] if reply_to_id is not None else None
+        envelope = {"to": to, "cc": cc, "subject": subject, "body": body}
+        if old is not None:
+            envelope = {key: old.get(key, []) if value is None else value for key, value in envelope.items()}
+        envelope["to"] = _addresses(envelope["to"], "to")
+        envelope["cc"] = _addresses(envelope["cc"] if envelope["cc"] is not None else [], "cc")
+        if not envelope["to"] or not all(isinstance(envelope[key], str) for key in ("subject", "body")):
+            raise ToolError("A draft needs at least one valid recipient, a subject and a body.")
+        if old is not None:
+            old.update(envelope)
+            draft = old
+        else:
+            draft_id = self._next_id("d", self.state["mail"])
+            draft = {
+                "id": draft_id, "folder": "drafts", "thread_id": thread or f"t-{draft_id}",
+                "reply_to_id": reply_to_id, "from": self.state["meta"].get("me", "me"),
+                "date": self.state["meta"]["now"], **envelope,
+            }
+            self.state["mail"].append(draft)
         return {"draft_id": draft_id, "thread_id": draft["thread_id"], "status": "saved in Drafts, not sent"}
 
     def mail_send(self, draft_id):
@@ -163,9 +198,12 @@ class Apps:
 
     # ---- calendar ----
     def calendar_list_events(self, start_date, end_date):
-        start = parse_local(f"{str(start_date)[:10]}T00:00", "start_date")
-        end = parse_local(f"{str(end_date)[:10]}T23:59", "end_date")
-        events = [e for e in self.state["calendar"] if start <= parse_local(e["start"], "start") <= end]
+        start, end = parse_date(start_date, "start_date"), parse_date(end_date, "end_date")
+        if end < start:
+            raise ToolError("end_date must be on or after start_date, e.g. 2026-12-10")
+        events = [e for e in self.state["calendar"]
+                  if parse_local(e["start"], "start") <= datetime.combine(end, time.max)
+                  and parse_local(e["end"], "end") > datetime.combine(start, time.min)]
         events.sort(key=lambda e: e["start"])
         return events
 
@@ -173,13 +211,14 @@ class Apps:
         s, e = parse_local(start, "start"), parse_local(end, "end")
         if e <= s:
             raise ToolError("end must be later than start")
+        addresses = _addresses(attendees if attendees is not None else [], "attendees")
         event = {
             "id": self._next_id("e", self.state["calendar"]),
             "title": str(title),
             "start": s.strftime("%Y-%m-%dT%H:%M"),
             "end": e.strftime("%Y-%m-%dT%H:%M"),
             "location": str(location or ""),
-            "attendees": _norm_list(attendees),
+            "attendees": [addr for _, addr in getaddresses(addresses)],
             "notes": str(notes or ""),
             "created_by_assistant": True,
         }
@@ -231,7 +270,9 @@ class Apps:
             options = names[key].get("options")
             if options and value not in options:
                 raise ToolError(f"{key} must be one of {options}")
-            f["values"][key] = value
+            if not isinstance(value, str):
+                raise ToolError(f"{key} must be text")
+        f["values"].update(values)
         f["status"] = "editing"
         return {"status": "editing", "values": f["values"]}
 

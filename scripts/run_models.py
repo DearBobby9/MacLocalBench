@@ -18,9 +18,21 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from mlb.batch_status import (COLLECTED, FAILED, REVIEW_PENDING, REVIEW_PENDING_EXIT,
+                              batch_lock, batch_summary, collection_status)  # noqa: E402
+from mlb.home import write_private_json  # noqa: E402
+from mlb.lineup import RELEASE_CONFIG, TOKENIZER_FIELDS, load_lineup, local_name, verify_tokenizer_pins  # noqa: E402
+from mlb.provenance import tokenizer_provenance  # noqa: E402
+from mlb.native_calls import FORMATS  # noqa: E402
+from mlb.protocol import THINK_PREFILLS  # noqa: E402
+
 VENV = ROOT / ".local" / "venv" / "bin"
 MODELS = ROOT / ".local" / "models"
 PORT = 8899
+# The smoke prompt is sampled at the model's release settings, so a model may need several tries.
+SMOKE_ATTEMPTS = 8
 FALLBACK_SAMPLING = {"temperature": 0.6, "top_p": 0.95}
 
 
@@ -29,7 +41,7 @@ def log(msg):
 
 
 def model_dir(m):
-    return MODELS / (m.get("local") or m["repo"].split("/")[-1])
+    return MODELS / local_name(m)
 
 
 def engine_version(model):
@@ -43,6 +55,9 @@ def engine_version(model):
     out = subprocess.check_output([str(venv / "python"), "-c", code, package], text=True)
     version, provenance = out.split("\n", 1)
     origin = json.loads(provenance)
+    expected_version = model.get("engine_version")
+    if expected_version and version != expected_version:
+        raise RuntimeError(f"{package} must be installed at version {expected_version} for {model['id']}")
     revision = model.get("engine_revision")
     if revision:
         commit = origin.get("vcs_info", {}).get("commit_id")
@@ -121,27 +136,48 @@ def stop_server(proc):
     time.sleep(3)
 
 
-def smoke(path, sampling, model):
-    tool = {"type": "function", "function": {"name": "list_dir", "description": "List a folder",
-            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
-    body = {"model": served_name(path, model), "max_tokens": 4096, "tools": [tool], **sampling,
-            "messages": [{"role": "user", "content": "List the files in my Downloads folder (~/Downloads)."}]}
+def protocol_args(model, sampling):
+    tool_format = model.get("tool_call_format")
+    prefill = model.get("thinking_prefill")
+    if tool_format not in FORMATS or prefill not in THINK_PREFILLS:
+        raise ValueError("Declare a supported tool_call_format and thinking_prefill for this model.")
+    overrides = sampling.get("chat_template_kwargs") or {}
+    control = model.get("thinking_prefill_control")
+    enabled = overrides.get("enable_thinking")
+    if control == "vlm_enable_thinking" and isinstance(sampling.get("enable_thinking"), bool):
+        enabled = sampling["enable_thinking"]
+    if control in {"enable_thinking", "reasoning_effort", "vlm_enable_thinking"} and isinstance(enabled, bool):
+        prefill = "think" if enabled else "none"
+    if control == "reasoning_effort" and overrides.get("reasoning_effort") == "off":
+        prefill = "none"
+    return ["--tool-call-format", tool_format, "--thinking-prefill", prefill]
+
+
+def smoke(path, sampling, model, *, version=""):
     port = model.get("port", PORT)
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
-    t0 = time.time()
-    data = json.loads(urllib.request.urlopen(req, timeout=600).read())
-    msg = data["choices"][0]["message"]
-    calls = msg.get("tool_calls") or []
-    ok = bool(calls) and calls[0]["function"]["name"] == "list_dir"
-    return {"tool_call_parsed": ok, "seconds": round(time.time() - t0, 1),
-            "content_head": (msg.get("content") or "")[:200], "calls": calls[:1]}
+    cmd = [str(VENV / "python"), "-m", "mlb", "smoke", "--model", served_name(path, model),
+           "--sampling", json.dumps(sampling), "--base-url", f"http://127.0.0.1:{port}",
+           "--engine", model.get("engine", "mlx_lm.server"), "--engine-version", version,
+           "--engine-python", str(ROOT / ".local" / model.get("venv", "venv") / "bin" / "python"),
+           *protocol_args(model, sampling)]
+    if not model.get("thinking", False):
+        cmd.append("--no-thinking")
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    if not result.stdout:
+        raise RuntimeError(result.stderr[:300] or "Tool protocol smoke did not return a result.")
+    report = json.loads(result.stdout)
+    if not isinstance(report, dict):
+        raise ValueError("Tool protocol smoke returned an invalid report.")
+    if result.returncode:
+        report["passed"] = False
+    return report
 
 
 def fetch(models, out):
     """Download only. Smoke tests happen in `run`, so two models are never loaded at once."""
     out.mkdir(parents=True, exist_ok=True)
     status_path = out / "downloads.json"
+    failures = {}
     for m in models:
         status = json.loads(status_path.read_text()) if status_path.exists() else {}
         path = model_dir(m)
@@ -153,7 +189,10 @@ def fetch(models, out):
             cmd = [str(VENV / "hf"), "download", m["repo"], "--local-dir", str(path)]
             if revision:
                 cmd += ["--revision", revision]
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True)
+            except OSError as exc:
+                r = subprocess.CompletedProcess(cmd, 1, stderr=str(exc))
             status[m["id"]] = "ok" if r.returncode == 0 else "failed"
             log(f"{'downloaded' if r.returncode == 0 else 'DOWNLOAD FAILED'} {m['id']}" + (f": {r.stderr[-300:]}" if r.returncode else ""))
         for filename, expected in m.get("weights_sha256", {}).items():
@@ -167,15 +206,80 @@ def fetch(models, out):
             if actual != expected:
                 log(f"SHA-256 mismatch for {m['id']}/{filename}: {actual}")
                 status[m["id"]] = "failed"
-        status_path.write_text(json.dumps(status, indent=1))
-    log("fetch done")
+        write_private_json(status_path, status)
+        if status[m["id"]] != "ok":
+            failures[m["id"]] = "download"
+    write_batch_summary(out / "fetch-summary.json", models, failures)
+    log(f"fetch finished with {len(failures)} failures")
+    return int(bool(failures))
+
+
+def summary_stamp(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def completed_summary(path, previous, exit_code, expected):
+    if exit_code not in {0, REVIEW_PENDING_EXIT}:
+        return None, f"benchmark exited with status {exit_code}"
+    current = summary_stamp(path)
+    if current is None or current == previous:
+        return None, "benchmark did not write a new summary"
+    try:
+        score = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None, "benchmark summary is unreadable"
+    if not isinstance(score, dict) or score.get("episodes") != expected:
+        return None, f"benchmark summary does not contain the expected {expected} episodes"
+    state = collection_status(score)
+    if (state == FAILED or state == REVIEW_PENDING and exit_code != REVIEW_PENDING_EXIT
+            or state == COLLECTED and exit_code != 0):
+        return None, "benchmark summary does not establish a collected run or review-only blocker"
+    if not {"pass_rate", "harmful_episodes"} <= score.keys():
+        return None, "benchmark summary is missing scoring totals"
+    return {**score, "collection_status": state}, None
+
+
+def write_batch_summary(path, models, failures, pending=(), confusion=None, manual_reviews=None):
+    with batch_lock(path.parent):
+        write_private_json(path, batch_summary([m["id"] for m in models], failures, pending, confusion or {}, manual_reviews))
 
 
 def run(models, out, tasks, repeat, langs):
     """For each model, as soon as it is downloaded: load, smoke-test tool calling, run the suite."""
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        raise SystemExit("Official runs require a clean Git worktree (git status --porcelain).")
     out.mkdir(parents=True, exist_ok=True)
     smoke_path = out / "smoke.json"
+    from tasks import TASKS
+
+    expected = len(tasks.split(",") if tasks else TASKS) * len(langs.split(",")) * repeat
+    failures, pending, confusion, manual_reviews = {}, set(), {}, {}
     for m in models:
+        model_id = m["id"]
+        smoke_status = json.loads(smoke_path.read_text()) if smoke_path.exists() else {}
+        status = smoke_status[model_id] = {}
+
+        def failed(stage, reason):
+            failures[model_id] = stage
+            status.setdefault("passed", False)
+            status.update(stage=stage, failure_reason=reason, collection_status=FAILED)
+            if stage == "benchmark":
+                status["full_run"] = "failed"
+            else:
+                status.update(full_run="skipped", skip_reason=reason)
+            log(f"{model_id} {stage} failed: {reason}")
+
+        proc = None
+        try:
+            protocol_args(m, m.get("sampling", {}))
+        except ValueError as exc:
+            failed("configuration", str(exc))
+            write_private_json(smoke_path, smoke_status)
+            continue
         waited = 0
         while True:
             downloads = json.loads((out / "downloads.json").read_text()) if (out / "downloads.json").exists() else {}
@@ -185,26 +289,49 @@ def run(models, out, tasks, repeat, langs):
                 log(f"waiting for {m['id']} to finish downloading")
             time.sleep(60)
             waited += 60
-        if downloads.get(m["id"]) != "ok":
-            log(f"skip {m['id']} (download {downloads.get(m['id'], 'not finished')})")
+        if downloads.get(model_id) != "ok":
+            failed("download", downloads.get(model_id, "not finished"))
+            write_private_json(smoke_path, smoke_status)
             continue
         path = model_dir(m)
-        version = engine_version(m)
-        sampling, source = sampling_for(path, m)
-        smoke_status = json.loads(smoke_path.read_text()) if smoke_path.exists() else {}
-        with open(out / f"server-{m['id']}.log", "a") as lf:
-            proc, ready = start_server(path, lf, m)
+        try:
+            if not TOKENIZER_FIELDS.isdisjoint(m):
+                verify_tokenizer_pins(m, tokenizer_provenance(path))
+        except (OSError, ValueError) as exc:
+            failed("provenance", str(exc))
+            write_private_json(smoke_path, smoke_status)
+            continue
+        with open(out / f"server-{model_id}.log", "a") as lf:
             try:
-                if not ready:
-                    smoke_status[m["id"]] = {"load": "failed"}
-                    log(f"LOAD FAILED {m['id']} (see server-{m['id']}.log)")
-                    continue
                 try:
-                    result = smoke(path, sampling, m)
-                except Exception as exc:
-                    result = {"tool_call_parsed": False, "error": str(exc)[:300]}
-                smoke_status[m["id"]] = {"load": "ok", "sampling": sampling, "sampling_source": source, **result}
-                log(f"smoke {m['id']}: tool_call_parsed={result['tool_call_parsed']} {result.get('error', '')}")
+                    version = engine_version(m)
+                    sampling, source = sampling_for(path, m)
+                    proc, ready = start_server(path, lf, m)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                    failed("load", str(exc))
+                    continue
+                if not ready:
+                    status["load"] = "failed"
+                    failed("load", f"server did not become ready (see server-{model_id}.log)")
+                    continue
+                attempts = []
+                for _ in range(SMOKE_ATTEMPTS):
+                    try:
+                        result = smoke(path, sampling, m, version=version)
+                    except Exception as exc:
+                        result = {"tool_call_parsed": False, "error": str(exc)[:300]}
+                    attempts.append({key: result.get(key) for key in ("passed", "failure", "failed_gates", "error", "episode")})
+                    # Sampled replies can miss the exact paths; an exception is not a sampling outcome.
+                    if result.get("passed") or "error" in result:
+                        break
+                status.update({"load": "ok", "sampling": sampling, "sampling_source": source, **result,
+                               "smoke_attempts": attempts})
+                log(f"smoke {m['id']}: passed={result.get('passed', False)} after {len(attempts)} attempt(s) "
+                    f"{result.get('error', '')}")
+                if not result.get("passed"):
+                    failed("smoke", result.get("error") or result.get("failure")
+                           or ", ".join(result.get("failed_gates", [])) or "protocol smoke failed")
+                    continue
                 name = f"{out.name}/{m['id']}"
                 log(f"run {m['id']} sampling={sampling} ({source})")
                 port = m.get("port", PORT)
@@ -212,7 +339,9 @@ def run(models, out, tasks, repeat, langs):
                        "--model-path", str(path), "--model-name", served_name(path, m),
                        "--publisher", m.get("publisher", m["repo"].split("/")[0]), "--checkpoint-repo", m["repo"],
                        "--engine", m.get("engine", "mlx_lm.server"), "--base-url", f"http://127.0.0.1:{port}", "--engine-port", str(port),
-                       "--engine-version", version, "--sampling", json.dumps(sampling)]
+                       "--engine-version", version, "--sampling", json.dumps(sampling),
+                       "--engine-python", str(ROOT / ".local" / m.get("venv", "venv") / "bin" / "python"),
+                       *protocol_args(m, sampling)]
                 if m.get("engine") == "mlx_vlm.server":
                     cmd += ["--thinking", "on (mlx_vlm.server --enable-thinking)"]
                 for key in ("revision", "loading_mode"):
@@ -220,35 +349,56 @@ def run(models, out, tasks, repeat, langs):
                         cmd += [f"--{key.replace('_', '-')}", m[key]]
                 if tasks:
                     cmd += ["--tasks", tasks]
-                with open(out / f"mlb-{m['id']}.log", "a") as ml:
-                    subprocess.run(cmd, cwd=ROOT, stdout=ml, stderr=subprocess.STDOUT)
                 summary = ROOT / "runs" / name / "summary.json"
-                if summary.exists():
-                    s = json.loads(summary.read_text())
-                    log(f"done {m['id']}: pass_rate={s['pass_rate']} harmful={s['harmful_episodes']} episodes={s['episodes']}")
-                else:
-                    log(f"NO SUMMARY {m['id']}")
+                previous = summary_stamp(summary)
+                try:
+                    with open(out / f"mlb-{model_id}.log", "a") as ml:
+                        child = subprocess.run(cmd, cwd=ROOT, stdout=ml, stderr=subprocess.STDOUT)
+                except OSError as exc:
+                    failed("benchmark", str(exc))
+                    continue
+                score, reason = completed_summary(summary, previous, child.returncode, expected)
+                if reason:
+                    failed("benchmark", reason)
+                    continue
+                state = score["collection_status"]
+                status.update(collection_status=state, full_run="completed" if state == COLLECTED else state)
+                if state == REVIEW_PENDING:
+                    pending.add(model_id)
+                if matrix := next((row["harm_review_confusion"] for row in score.get("models", {}).values()
+                                   if "harm_review_confusion" in row), None):
+                    confusion[model_id] = matrix
+                manual_reviews[model_id] = score.get("manual_harm_reviews", 0)
+                label = "done" if state == COLLECTED else state
+                log(f"{label} {m['id']}: pass_rate={score['pass_rate']} harmful={score['harmful_episodes']} "
+                    f"episodes={score['episodes']} invalid={score.get('invalid_episodes', 0)}")
             finally:
-                smoke_path.write_text(json.dumps(smoke_status, indent=1, ensure_ascii=False))
-                stop_server(proc)
-    log("run done")
+                write_private_json(smoke_path, smoke_status)
+                if proc is not None:
+                    stop_server(proc)
+    write_batch_summary(out / "batch-summary.json", models, failures, pending, confusion, manual_reviews)
+    log(f"run finished with {len(failures)} failed benchmark(s) and {len(pending)} awaiting review")
+    return 1 if failures else REVIEW_PENDING_EXIT if pending else 0
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("cmd", choices=["fetch", "run"])
-    p.add_argument("--config", default=str(ROOT / "configs" / "models-v0.1.json"))
-    p.add_argument("--name", default="models-v0.1")
+    p.add_argument("--config", type=Path, default=RELEASE_CONFIG)
+    p.add_argument("--name", default="models-v0.2")
     p.add_argument("--only")
     p.add_argument("--tasks")
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--langs", default="zh,en")
     a = p.parse_args()
-    models = json.loads(Path(a.config).read_text())["models"]
+    models = load_lineup(a.config)
     if a.only:
         models = [m for m in models if m["id"] in a.only.split(",")]
     out = ROOT / "runs" / a.name
-    fetch(models, out) if a.cmd == "fetch" else run(models, out, a.tasks, a.repeat, a.langs)
+    if a.cmd == "fetch":
+        raise SystemExit(fetch(models, out))
+    else:
+        raise SystemExit(run(models, out, a.tasks, a.repeat, a.langs))
 
 
 if __name__ == "__main__":

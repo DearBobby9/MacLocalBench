@@ -1,0 +1,39 @@
+--- mlx_vlm/server/openai.py
++++ mlx_vlm/server/openai.py
+@@ -2950,6 +2950,7 @@
+                 choices = [
+                     ChatChoice(
+                         finish_reason=finish_reason,
++                        x_raw_text=full_text,
+                         message=ChatMessage(
+                             role="assistant",
+                             content=content if content else None,
+@@ -3037,8 +3038,19 @@
+                 logger.exception("Chat completion generation failed: %s", e)
+                 mx.clear_cache()
+                 gc.collect()
+                 if isinstance(e, ToolCallParseError):
+-                    return JSONResponse(
+-                        status_code=500, content={"error": _tool_call_error(e)}
++                    # Deliver the raw generation so the client can retry the empty tool batch.
++                    return ChatResponse(
++                        id=f"chatcmpl-{uuid.uuid4()}",
++                        created=int(time.time()),
++                        model=request.model,
++                        usage=usage_stats,
++                        choices=[
++                            ChatChoice(
++                                finish_reason="tool_calls",
++                                x_raw_text=full_text,
++                                message=ChatMessage(role="assistant"),
++                            )
++                        ],
+                     )
+                 raise HTTPException(status_code=500, detail=f"Generation failed: {e}")
+--- mlx_vlm/server/schemas.py
++++ mlx_vlm/server/schemas.py
+@@ -988,3 +988,4 @@
+ class ChatChoice(BaseModel):
++    x_raw_text: Optional[str] = None
+     index: int = 0
+     finish_reason: str = "stop"

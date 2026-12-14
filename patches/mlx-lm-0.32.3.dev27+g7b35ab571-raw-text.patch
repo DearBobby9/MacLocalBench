@@ -1,0 +1,17 @@
+--- mlx_lm/server.py
++++ mlx_lm/server.py
+@@ -1630,3 +1630,6 @@
+         try:
++            mlb_raw_chunks = []
+             for gen in response:
++                if not self.stream:
++                    mlb_raw_chunks.append(gen.text)
+                 logging.debug(gen.text)
+@@ -1701,6 +1704,7 @@
+                     reasoning_text=pending.reasoning,
+                     tool_calls=tool_calls,
+                 )
++                resp["choices"][0]["x_raw_text"] = "".join(mlb_raw_chunks)
+                 if logging.getLogger().isEnabledFor(logging.DEBUG):
+                     response_debug = json.dumps(resp, indent="\t")
+                     logging.debug(f"Outgoing Response: {response_debug}")

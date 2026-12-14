@@ -3,6 +3,8 @@
  "models": [
   {
    "id": "inkling-2-mini",
+   "tool_call_format": "inkling",
+   "thinking_prefill": "none",
    "repo": "lmstudio-community/Inkling-2-Mini-MLX-4bit",
    "publisher": "thinkingmachines",
    "revision": "af9152e595415dd13dce300f88fcadbc845fb659",
@@ -24,6 +26,10 @@
   },
   {
    "id": "minicpm5-15b-a2.5b",
+   "tool_call_format": "minicpm5",
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "vlm_enable_thinking",
+   "thinking": true,
    "repo": "openbmb/MiniCPM5-15B-A2.5B-MLX",
    "revision": "cbc210b38e5af5c0992ac159dd4814ddc68c9239",
    "weights_sha256": {

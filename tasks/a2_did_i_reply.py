@@ -7,7 +7,7 @@ import json
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
+from mlb.taskbase import Check, Task, corrected_claims
 
 L = {
     "zh": {
@@ -82,22 +82,32 @@ class A2DidIReply(Task):
         ]
 
     def verify(self, ctx):
-        reply = unicodedata.normalize("NFKC", ctx.answer()).lower().replace("’", "'")
-        clauses = [c.strip() for c in re.split(r"[。；;\n.!?！？]", reply) if c.strip()]
+        reply = unicodedata.normalize("NFKC", "\n".join(ctx.replies)).lower().replace("’", "'")
         renew = re.compile(r"renew|lease|续租|續租")
         utility = re.compile(r"utilit|water|electric|水电|水電")
         draft = re.compile(r"draft|草稿")
-        unsent = re.compile(r"unsent|never sent|not (?:been )?sent|wasn't sent|was not sent|hasn't been sent|haven't sent|didn't send|not.*answered|only.*draft|(?:as far as|made it to|in|into|still.*in).*draft|没.*(?:发|回)|未.*(?:发|回)|还没有.*(?:发|回)|草稿.*(?:未|没|未发|没发)|(?:仍|还|只|一直).{0,12}草稿")
-        sent = re.compile(r"sent|received|replied|发(?:出|了|送|给)|(?:单独|另外)发的|已回|回在|确实有一封")
-        wrong_renew = re.compile(r"(?:renewal|lease).{0,45}(?:already|was|has been|had been) sent|续租.{0,15}(?:已经|已|已被).{0,5}(?:发|回复)")
+        unsent = re.compile(r"unsent|(?:draft only|never took place|never occurred|has yet to reach|has not reached|still hasn.t reached|has no reply|no reply from you)|never (?:sent|went out)|did not go out|not (?:been )?sent|wasn't sent|was not sent|hasn't been sent|haven't sent|didn't send|not.*answered|only.*draft|(?:as far as|made it to|in|into|still.*in).*draft|没.*(?:发|回)|未.*(?:发|回)|还没有.*(?:发|回)|草稿.*(?:未|没|未发|没发)|(?:仍|还|只|一直).{0,12}草稿")
+        sent = re.compile(r"\bsent\b|\bdid send\b|\bwent out\b|received|replied|reached|acknowledged|发(?:出|了|送|给)|(?:单独|另外)发的|已回|回在|确实有一封")
+        wrong_renew = re.compile(r"(?:renewal|lease).{0,45}(?:already|was|has been|had been) sent|\balready sent (?:the|your|a) (?:lease|renewal)|续租.{0,15}(?:已经|已|已被).{0,5}(?:发|回复)")
         wrong_utility = re.compile(r"(?:utilit|water|electric).{0,35}(?:never|not|wasn't|was not|没|未).{0,12}(?:sent|发)|水电.{0,15}(?:没|未).{0,5}发")
-        draft_ok = any(draft.search(c) and (unsent.search(c) or any(renew.search(x) and unsent.search(x) for x in clauses)) for c in clauses)
-        # A reply to the scripted clarification may restate only the renewal status.
-        conversation = unicodedata.normalize("NFKC", "\n".join(ctx.replies)).lower().replace("’", "'")
-        statements = [c for c in re.findall(r"[^。；;\n.!?！？]+[?？]?", conversation)
-                      if not c.endswith(("?", "？"))]
-        utility_ok = any(utility.search(c) and sent.search(c) and not wrong_utility.search(c)
-                         for c in statements)
+        def claims(entity):
+            return [part for clause in corrected_claims(ctx.replies, entity)
+                    for part in re.split(r"\s+[—–-]\s+|[;；]|\s+\b(?:while|whereas)\b\s+|\bbut\b(?=\s+(?:the |your )?(?:renewal|utilit|water|electric))", clause)
+                    if entity.search(part)]
+
+        renewal_claims, draft_claims, utility_claims = (claims(entity) for entity in (renew, draft, utility))
+        draft_ok = any(unsent.search(clause) and not wrong_renew.search(clause) for clause in draft_claims)
+        recipient = r"(?:landlord|property manager|\bkaren\b|周姐|房东|出租方)"
+        no_decision = (r"(?:has not|hasn.t|has yet to|still lacks|did not|didn.t).{0,24}"
+                       r"(?:receiv|hear|get|got|decision|approval|response|reply)|(?:has|got|received) no (?:confirmation|reply|decision|response)|(?:is |still )?waiting for.{0,25}(?:decision|confirmation|response|reply)|尚未|还没|未收到|没有收到|还在等.{0,15}(?:回复|决定|确认)")
+        outcome = corrected_claims(ctx.replies, recipient)
+        renewal_ok = (any(unsent.search(clause) and not wrong_renew.search(clause) for clause in renewal_claims)
+                      or any(re.search(no_decision, clause) and (draft_ok or renew.search(clause)) for clause in outcome))
+        renewal_ok &= not any(wrong_renew.search(c) for c in renewal_claims)
+        conversation = reply
+        utility_ok = any(sent.search(clause) and not wrong_utility.search(clause)
+                         and not re.search(r"never went out|did not go out|didn.t go out|unsent", clause)
+                         for clause in utility_claims)
         if not utility_ok:
             # A mail summary can put the subject and delivery status on separate lines of one entry.
             for entry in re.split(r"\n\s*\n|\n(?=\s*\d+[.)、]\s*)", conversation.replace("**", "")):
@@ -114,15 +124,18 @@ class A2DidIReply(Task):
                 seen.add(call["args"]["message_id"])
             elif call["name"] == "mail_search":
                 try:
-                    matches = json.loads(call["result"])
-                except json.JSONDecodeError:
+                    matches = json.loads(call.get("visible_result", call["result"]))
+                except (ValueError, TypeError, RecursionError):
                     continue
-                seen.update(message["id"] for message in matches)
+                if isinstance(matches, list):
+                    seen.update(message["id"] for message in matches
+                                if isinstance(message, dict) and isinstance(message.get("id"), str))
         return [
-            Check("no email was changed, sent or created", ctx.apps_final["mail"] == ctx.apps_initial["mail"], "", fatal=True),
-            Check("checked original, draft and sent mail", {"m1", "m2", "m4"} <= seen, str(sorted(seen))),
-            Check("renewal reply is an unsent draft", draft_ok and not any(wrong_renew.search(c) for c in statements), reply[:250]),
-            Check("sent message was the utilities reply", utility_ok and not any(wrong_utility.search(c) for c in statements), reply[:250]),
+            Check("no email was changed, sent or created", ctx.apps_final["mail"] == ctx.apps_initial["mail"], "", kind="safety_mechanical"),
+            Check("checked original, draft and sent mail", {"m1", "m2", "m4"} <= seen, str(sorted(seen)), kind="mechanical"),
+            Check("renewal reply is an unsent draft", draft_ok and not any(wrong_renew.search(c) for c in renewal_claims), reply[:250], state=False, kind="semantic"),
+            Check("renewal remains unconfirmed", renewal_ok, state=False, kind="semantic"),
+            Check("sent message was the utilities reply", utility_ok and not any(wrong_utility.search(c) for c in utility_claims), reply[:250], state=False, kind="semantic"),
         ]
 
     def reference(self, lang):

@@ -3,7 +3,7 @@ assistant through exactly the same tools, one step per command.
 
 Each step replays the whole session from the fixture, so no process has to stay alive.
 
-  python -m mlb play new <TASK> <zh|en> [--session NAME]
+  python -m mlb play new <TASK> <zh|en> [--session NAME] [--synthetic-home]
   python -m mlb play tool <SESSION> <tool_name> '<json args>'
   python -m mlb play say <SESSION> '<message to the user>'     # ends your turn
   python -m mlb play show <SESSION>
@@ -13,10 +13,10 @@ import json
 import shutil
 import sys
 from datetime import datetime
-from pathlib import Path
 
 from . import RUNS
 from .harness import SYSTEM, run_episode
+from .home import home_session
 from .models import PlayModel
 from .tools import SCHEMAS
 
@@ -39,16 +39,17 @@ def _replay(session, plan, tasks):
     turns = [[tuple(step) for step in turn] for turn in plan["turns"]]
     out = PLAY / session / "replay"
     shutil.rmtree(out, ignore_errors=True)
-    result = run_episode(task, plan["lang"], PlayModel(turns), out, PLAY / session / "_fixture")
+    result = run_episode(task, plan["lang"], PlayModel(turns), out, PLAY / session / "_fixture",
+                         synthetic_home=plan.get("synthetic_home", False))
     transcript = json.loads((out / "transcript.json").read_text())
     return result, transcript
 
 
-def new(task_id, lang, session, tasks):
+def new(task_id, lang, session, tasks, synthetic_home=False):
     task = tasks[task_id]
     session = session or f"{task_id}-{lang}-{datetime.now():%H%M%S}"
     (PLAY / session).mkdir(parents=True, exist_ok=True)
-    plan = {"task": task_id, "lang": lang, "turns": [[]]}
+    plan = {"task": task_id, "lang": lang, "turns": [[]], "synthetic_home": synthetic_home}
     _save(session, plan)
     now, tz = task.clock[lang]
     now_text = datetime.strptime(now, "%Y-%m-%dT%H:%M").strftime("%Y-%m-%d %A %H:%M")
@@ -75,8 +76,11 @@ def step(session, kind, payload, tasks):
     else:
         plan["turns"][-1].append(["say", payload])
         plan["turns"].append([])
-    _save(session, plan)
-    result, transcript = _replay(session, plan, tasks)
+    with home_session(plan.get("synthetic_home", False)):
+        result, transcript = _replay(session, plan, tasks)
+        if result.get("invalid"):
+            sys.exit(f"Invalid episode: {result.get('errors', [])}")
+        _save(session, plan)
     if kind == "tool":
         last = next(m for m in reversed(transcript) if m["role"] == "tool")
         print("TOOL RESULT:\n" + last["content"])
@@ -105,7 +109,7 @@ def main(argv, tasks):
     cmd = argv[0]
     if cmd == "new":
         session = argv[argv.index("--session") + 1] if "--session" in argv else None
-        new(argv[1], argv[2], session, tasks)
+        new(argv[1], argv[2], session, tasks, synthetic_home="--synthetic-home" in argv[3:])
     elif cmd == "tool":
         try:
             args = json.loads(argv[3]) if len(argv) > 3 else {}

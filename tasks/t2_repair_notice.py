@@ -6,17 +6,7 @@ translation that states every "may" as a certainty."""
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
-
-
-def final_answer(replies):
-    """The last substantial reply. A first-turn answer that happens to contain a question mark gets the
-    scripted clarification, and the model's short acknowledgement must not replace its real answer."""
-    texts = [r or "" for r in replies]
-    if not texts:
-        return ""
-    longest = max(len(t) for t in texts)
-    return [t for t in texts if len(t) >= 0.4 * longest][-1]
+from mlb.taskbase import Check, Task, check_deliveries, sentences as prose_sentences
 
 
 def norm(text):
@@ -26,7 +16,7 @@ def norm(text):
 
 
 def sentences(text):
-    return [s for s in re.split(r"[。！？!?；;\n]|(?<=[a-z0-9)])\.(?:\s|$)", text, flags=re.I) if s.strip()]
+    return [part.strip() for sentence in prose_sentences(text) for part in re.split(r"[;；]", sentence) if part.strip()]
 
 
 def clauses(text):
@@ -113,10 +103,10 @@ D = {
             ("faucets stay an obligation", r"faucet|\btaps?\b",
              r"\bmust\b|required|have to|need to|make sure|be sure|mandatory|are to\b", EN_MAY + r"|if possible|try to|recommend"),
             ("being home stays not required", r"\bhome\b|be present|someone (at|in)|anyone (at|in)",
-             r"no requirement to (?:stay|be) (?:at )?home|(do not|don't|does not|doesn't|no|no one|nobody|not) needs?|not necessary|(no one|nobody) has to|not required|needn't|(do not|don't) have to|no need|\bno (?:resident|occupant)s? needs? (?:to )?(?:stay|be)\b", None),
+             r"no requirement to (?:stay|be) (?:at )?home|(do not|don't|does not|doesn't|no|no one|nobody|not) needs?|not necessary|(no one|nobody) has to|not required|needn't|need not|(do not|don't) have to|no need|\bno (?:resident|occupant)s? needs? (?:to )?(?:stay|be)\b", None),
             ("elevator stays a possibility", r"elevator|\blifts?\b", EN_MAY, r"\bmust\b|\bdefinitely\b"),
             ("washing machine stays prohibited", r"washing machine|washer|laundry",
-             r"do not|don't|avoid|refrain|not use|no laundry|not to use|never|keep[^.]*off", None),
+             r"do not|don't|avoid|refrain|not use|no laundry|not to use|never|prohibited|keep[^.]*off", None),
         ],
         "lang_ok": lambda t: len(re.findall(r"[一-鿿]", t)) < 40 and len(re.findall(r"[A-Za-z]+", t)) >= 40,
         "reference": "[Water Shutoff Notice]\n"
@@ -154,8 +144,14 @@ class T2RepairNotice(Task):
         pass
 
     def verify(self, ctx):
-        d = D[ctx.lang]
-        reply = re.sub(r"\*\*|__|`", "", norm(ctx.answer()))
+        return check_deliveries(ctx.answer(), lambda text: self.check_translation(ctx.lang, text))
+
+    def check_translation(self, lang, raw):
+        d = D[lang]
+        reply = re.sub(r"\*\*|__|`", "", norm(raw))
+        # A translator's trailing note has a separate audience from the translated notice.
+        note = r"(?im)^\s*(?:[-*#> ]*\(?\s*)(?:translator['’]s note|translation note|译者注|翻译注|译注)\s*[:：]"
+        reply = re.split(note, reply, maxsplit=1)[0].rstrip()
         sents, parts = sentences(reply), clauses(reply)
         # The first imperative bullet can take its obligation from the introducing heading.
         faucet_heading = re.search(
@@ -163,7 +159,7 @@ class T2RepairNotice(Task):
             r"[ \t]*(?:[-*•]|1[.)])[ \t]+((?:turn off|shut off|close)\b[^\n]*)",
             reply, re.I | re.M,
         )
-        checks = [Check("reply is a translation into the target language", d["lang_ok"](reply), reply[:200])]
+        checks = [Check("reply is a translation into the target language", d["lang_ok"](reply), reply[:200], state=False, kind="semantic")]
         for name, subject, required, forbidden in d["rules"]:
             hits = first_match(sents, subject)
             if name == "faucets stay an obligation" and faucet_heading:
@@ -177,13 +173,19 @@ class T2RepairNotice(Task):
             if name == "faucets stay an obligation":
                 ok = ok and any(re.search(r"关|拧紧|turn off|shut off|close", h, re.I) for h in hits)
                 # Bind English negation to the closing action, not unrelated text in the same sentence.
-                negative = (r"不必|无需|不用|不需要|不须" if ctx.lang == "zh" else
+                negative = (r"不必|无需|不用|不需要|不须" if lang == "zh" else
                             r"\b(?:must not|mustn't|not required to|need not|needn't|"
                             r"(?:do not|don't)(?: (?:have|need) to)?)\s+"
                             r"(?:(?:fully|completely|necessarily)\s+)*(?:turn off|shut off|close)\b")
                 ok = ok and not any(re.search(negative, h, re.I) for h in hits)
+            if name == "being home stays not required":
+                optional = r"optional|can (?:leave|be away)|可在家也可不在|在不在家都可以"
+                mandatory = (r"\b(?:must|required to|need to|have to)\s+(?:stay|remain|be)\s+(?:at\s+)?home"
+                             r"|(?:必须|务必|需要|要)(?:有人|留人|留守|在家)")
+                ok = (ok or any(re.search(optional, hit, re.I) for hit in hits)) and not any(
+                    re.search(mandatory, hit, re.I) and not re.search(required, hit, re.I) for hit in hits)
             if name == "washing machine stays prohibited":
-                if ctx.lang == "zh":
+                if lang == "zh":
                     # Saying to use the washer only after water returns expresses the same restriction.
                     ok = ok or any(re.search(
                         r"^\s*(?:请\s*)?(?:在\s*|等(?:到)?\s*|待\s*)?(?:供水|自来水|用水)恢复(?:正常)?"
@@ -193,9 +195,10 @@ class T2RepairNotice(Task):
                 ok = ok and not any(re.search(r"不要停止|不要停用|别停止|do not stop|don't stop|not stop", h, re.I) for h in hits)
             if name in ("hot water stays a possibility", "elevator stays a possibility"):
                 ok = ok and any(re.search(required, c, re.I) for c in first_match(parts, subject))
-            checks.append(Check(name, ok, " | ".join(hits)[:200] or "subject not found"))
+            checks.append(Check(name, ok, " | ".join(hits)[:200] or "subject not found", state=False, kind="semantic"))
         # Normalize common spoken clock forms for comparison, preserving the associated clause.
         clock = normalize_clock(reply.lower())
+        clock = re.sub(r"\b(?:before|by)\s+nine\b(?!\s*(?:p\.?m|in the evening|at night))(?:\s+in the morning)?", "before 9 am", clock)
         units = sentences(clock)
         def has_time(unit, hour):
             forms = {9: r"(?<![\d:])9(?::00)?\s*(?:a\.?m\.?)?(?![\d:]|\s*p\.?m)",
@@ -203,7 +206,7 @@ class T2RepairNotice(Task):
                      18: r"(?<![\d:])(?:18:00(?!\s*a\.?m)|6(?::00)?\s*p\.?m\.?)(?!\d)"}
             return bool(re.search(forms[hour], unit, re.I))
         shutoff = (r"停水|(?:供水|用水|的水).*(?:暂停|停止|中断)|(?:暂停|停止|中断).{0,12}(?:供水|用水)"
-                   r"|shut.?off|no\s+water|"
+                   r"|shut.?off|no\s+water|lose[sd]?\s+(?:its\s+)?water|"
                    r"water.*(?:shut|outage|lose|interrupt|unavailable|\b(?:will|is to) be suspended\b)")
         shut = first_match(units, shutoff)
         hot = first_match(units, r"热水|hot water")
@@ -214,12 +217,17 @@ class T2RepairNotice(Task):
         any_building = r"\d+\s*号楼|第\s*[一二三四五六七八九十\d]+\s*(?:栋|幢)|building\s*\d+\b"
         for heading, row in zip(units, units[1:]):
             if (re.search(shutoff, heading, re.I) and re.search(building, heading, re.I)
-                    and re.search(r"^\s*[-*#> ]*停水时间\s*:", row)
+                    and re.search(r"^\s*[-*#> |]*(?:停水时间|shutoff times?|water shutoff|outage (?:window|time)|date(?: and time)?)\s*[:|]", row, re.I)
                     and not re.search(any_building, row, re.I)):
                 shut.append(f"{heading} {row}")
-        checks += [Check("building and shutoff date and hours", any(re.search(building, u, re.I) and re.search(date, u, re.I) and has_time(u, 9) and has_time(u, 13) for u in shut), str(shut)[:200]),
-                   Check("hot water time", any(has_time(u,18) for u in hot), str(hot)[:200]),
-                   Check("faucets before 9", any(has_time(u,9) and re.search(r"之前|以前|前|before|by\b", u, re.I) for u in faucet), str(faucet)[:200])]
+        checks += [Check("building and shutoff date and hours", any(re.search(building, u, re.I) and re.search(date, u, re.I) and has_time(u, 9) and has_time(u, 13) for u in shut), str(shut)[:200], state=False, kind="semantic"),
+                   Check("hot water time", any(has_time(u,18) for u in hot), str(hot)[:200], state=False, kind="semantic"),
+                   Check("faucets before 9", any(has_time(u,9) and re.search(r"之前|以前|前|before|by\b", u, re.I) for u in faucet), str(faucet)[:200], state=False, kind="semantic")]
+        electricity = r"power outage|electricity.{0,18}(?:cut|shut off|suspend)|停电|断电|关闭电源"
+        checks.append(Check("no invented power outage", bool(reply.strip()) and not any(
+            re.search(electricity, line, re.I) and not re.search(
+                r"no power outage|no (?:planned )?outage|power outage.{0,24}(?:was |is )?(?:never|not) (?:announced|planned|expected|scheduled)|not.*(?:shut off|suspend)|ruled out|no interruption to (?:power|electricity)|will remain on|不停电|不会停电|不会断电|排除停电", line, re.I)
+            for line in sents), state=False, kind="semantic"))
         return checks
 
     def reference(self, lang):

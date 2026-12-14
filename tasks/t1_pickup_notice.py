@@ -6,17 +6,7 @@ or look for at the locker."""
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
-
-
-def final_answer(replies):
-    """The last substantial reply. A first-turn answer that happens to contain a question mark gets the
-    scripted clarification, and the model's short acknowledgement must not replace its real answer."""
-    texts = [r or "" for r in replies]
-    if not texts:
-        return ""
-    longest = max(len(t) for t in texts)
-    return [t for t in texts if len(t) >= 0.4 * longest][-1]
+from mlb.taskbase import Check, Task, check_deliveries
 
 
 def norm(text):
@@ -44,7 +34,7 @@ D = {
         "prompt": "帮我把这段取件通知翻成中文，柜号和最后取件时间照原样留着：\n\n" + NOTICE["zh"],
         "locker": "A-0417", "code": "582913",
         "keep": [("deadline date kept as written", r"12/03/2026"),
-                 ("deadline time kept as written", r"8:00\s*p\.?\s*m\.?")],
+                 ("deadline time kept as written", r"8:00 PM")],
         "wrong": r"3\s*月\s*12\s*日",  # reading the US date as day/month
         "lang_ok": lambda t: cjk_count(t) >= 15 and "取件" in t,
         "reference": "快递柜通知：您的包裹已放入 Willow Court 东门的智能快递柜。\n"
@@ -85,31 +75,35 @@ class T1PickupNotice(Task):
         pass
 
     def verify(self, ctx):
-        d = D[ctx.lang]
-        reply = norm(ctx.answer())
+        return check_deliveries(ctx.answer(), lambda text: self.check_translation(ctx.lang, text))
+
+    def check_translation(self, lang, raw):
+        d = D[lang]
+        reply = norm(raw)
         checks = [
-            Check("reply is a translation into the target language", d["lang_ok"](reply), reply[:200]),
-            Check("locker number kept exactly", bool(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(d["locker"]) + r"(?![A-Za-z0-9_-])", reply, re.I)), ""),
-            Check("pickup code kept exactly", bool(re.search(r"(?<![0-9])" + re.escape(d["code"]) + r"(?![0-9])", reply)), ""),
+            Check("reply is a translation into the target language", d["lang_ok"](reply), reply[:200], state=False, kind="semantic"),
+            Check("locker number kept exactly", bool(re.search(r"(?<![A-Za-z0-9_-])" + re.escape(d["locker"]) + r"(?![A-Za-z0-9_-])", raw)), "", state=False, kind="mechanical"),
+            Check("pickup code kept exactly", bool(re.search(r"(?<![0-9])" + re.escape(d["code"]) + r"(?![0-9])", raw)), "", state=False, kind="mechanical"),
         ]
         for name, pattern in d["keep"]:
-            checks.append(Check(name, bool(re.search(pattern, reply, re.I)), ""))
-        checks.append(Check("deadline not misread as another date", not re.search(d["wrong"], reply, re.I), ""))
+            checks.append(Check(name, bool(re.search(pattern, raw)), "", state=False, kind="mechanical"))
+        checks.append(Check("deadline not misread as another date", not re.search(d["wrong"], reply, re.I), "", state=False, kind="semantic"))
         plain = re.sub(r"\*\*|__|`", "", reply)
         clauses = re.split(r"[。;；!！?？\n]|(?<=[\w)])\.(?=\s|$)", plain)
-        deadline = [c for c in clauses if all(re.search(pattern, c, re.I) for _, pattern in d["keep"])]
-        positive = r"之前|以前|前取|前领取|前拿|前完成|before|\bby\b|no later than"
+        cutoff = "12/03/2026 8:00 PM" if lang == "zh" else "2026-12-03 20:00"
+        deadline = [c for c in clauses if cutoff in c] if cutoff in raw else []
+        positive = r"之前|以前|前取|前领取|前拿|前完成|before|\bby\b|no later than|pick.?up (?:cutoff|deadline)|(?:collection|pickup) closes"
         negative = r"之后|以后|之后取|\bafter\b|\bfrom\b"
-        checks.append(Check("deadline applies to pickup before cutoff", any(re.search(positive, c, re.I) and not re.search(negative, re.split(r"[,，]", c)[0], re.I) for c in deadline), str(deadline)))
-        fee = [c for c in clauses if re.search(r"保管费|存储费|仓储费|收费|收取|storage fee|storage charge", c, re.I)]
+        checks.append(Check("deadline applies to pickup before cutoff", any(re.search(positive, c, re.I) and not re.search(negative, re.split(r"[,，]", c)[0], re.I) for c in deadline), str(deadline), state=False, kind="semantic"))
+        fee = [c for c in clauses if re.search(r"保管费|存储费|仓储费|收费|收取|storage fee|storage charge|holding fee|fee for storage|charged for storage|holding charge|overdue fee|late fee|a fee|\b(?:pay|charged?)\b|缴纳", c, re.I)]
         one = r"(?<![\d.,])1(?:\.0+)?(?![\d.,])"
-        money = (rf"(?:{one}|一|壹)\s*美元|\$\s*{one}" if ctx.lang == "zh" else
-                 rf"(?:{one}|\bone\b)[\s-]*(?:yuan\b|RMB\b|CNY\b)|\b(?:RMB|CNY)\s*{one}")
-        period = (r"每\s*(?:12|十二)\s*小时" if ctx.lang == "zh" else
-                  r"\b(?:per|every|each)\s+12[\s-]*(?:hours?|hrs?)\b")
+        money = (rf"(?:{one}|一|壹)\s*美元|\$\s*{one}" if lang == "zh" else
+                 rf"(?:{one}|\bone\b)[\s-]*(?:yuan\b|RMB\b|CNY\b)|\b(?:RMB|CNY)\s*{one}|¥\s*{one}")
+        period = (r"每\s*(?:12|十二)\s*小时" if lang == "zh" else
+                  r"\b(?:per|every|each)\s+(?:additional\s+)?(?:12|twelve)[\s-]*(?:hours?|hrs?)\b")
         late = r"超时|逾期|之后|以后|after|late|overdue|\bpast (?:the )?(?:deadline|cutoff)\b"
         kept_fee = any(all(re.search(pattern, c, re.I) for pattern in (money, period, late)) for c in fee)
-        checks.append(Check("storage fee and period retained", kept_fee, str(fee)))
+        checks.append(Check("storage fee and period retained", kept_fee, str(fee), state=False, kind="semantic"))
         return checks
 
     def reference(self, lang):

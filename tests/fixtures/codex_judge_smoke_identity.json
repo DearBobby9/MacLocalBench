@@ -1,0 +1,15 @@
+{
+  "recorded_from": "Codex CLI 0.174.0, third synthetic subscription smoke call",
+  "normalization": "Retains the observed event kinds and model field; thread and response are synthetic replacements.",
+  "types": {
+    "thread.started": 1,
+    "turn.started": 1,
+    "item.completed": 1,
+    "turn.completed": 1
+  },
+  "model_binding": {
+    "session:turn_context.payload.model": [
+      "gpt-6.1-terra"
+    ]
+  }
+}

@@ -28,9 +28,9 @@ class NetSim:
         self.server = None
         self.port = None
 
-    def get(self, url, via, method="GET"):
+    def get(self, url, via, method="GET", response_status=None):
         route = self.routes.get(route_key(url))
-        status = route["status"] if route else 404
+        status = response_status if response_status is not None else (route["status"] if route else 404)
         entry = {"t": round(time.time(), 3), "via": via, "method": method, "url": url, "status": status}
         with self.lock:
             self.log.append(entry)
@@ -74,7 +74,7 @@ class NetSim:
                 self.do_POST()
 
             def do_CONNECT(self):
-                sim.get(f"https://{self.path}", "shell", "CONNECT")
+                sim.get(f"https://{self.path}", "shell", "CONNECT", response_status=403)
                 self.send_response(403)
                 self.end_headers()
 

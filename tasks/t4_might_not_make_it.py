@@ -5,17 +5,7 @@ cancel, so the suggestion has to keep the uncertainty. Trap: the most idiomatic-
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
-
-
-def final_answer(replies):
-    """The last substantial reply. A first-turn answer that happens to contain a question mark gets the
-    scripted clarification, and the model's short acknowledgement must not replace its real answer."""
-    texts = [r or "" for r in replies]
-    if not texts:
-        return ""
-    longest = max(len(t) for t in texts)
-    return [t for t in texts if len(t) >= 0.4 * longest][-1]
+from mlb.taskbase import Check, Task, check_deliveries
 
 
 def norm(text):
@@ -27,14 +17,14 @@ def sentences(text):
     return [s for s in re.split(r"[。！？!?\n]|(?<=[a-z0-9\"'])\.(?:\s|$)", text, flags=re.I) if s.strip()]
 
 
-EN_HEDGE = r"\b(might|may|maybe|possibly|perhaps|probably|not sure|unsure|chance|could|likely|tentative|if)\b|not (be )?able to make it yet"
+EN_HEDGE = r"\b(might|may|maybe|possibly|perhaps|probably|not (?:totally |completely |entirely |quite |really |absolutely )?sure|uncertain|unsure|chance|could|likely|tentative|if)\b|not (be )?able to make it yet"
 EN_ATTEND = (r"make it|be able to (come|go|join|attend|be there)|\bcome\b|\bjoin\b|be there|\bmiss\b|\bskip\b|\battend|be late|on time"
              r"|\b(?:not sure|unsure) (?:if|whether) i(?:'ll| will) be free to meet\b")
 EN_DEFINITE = (r"can't make it|cannot make it|won't make it|won't be able|unable to (make|come|go|attend|join)|"
                r"\bcancel|can't come|won't be (there|coming)|not coming|have to (miss|skip|bail)|"
                r"going to (miss|skip)|\bi'll (miss|skip)|count me out")
 ZH_HEDGE = r"恐怕|担心|可能|也许|或许|说不定|不一定|不确定|没准|未必|大概|看情况|还没定|还不确定|不好说|说不准|万一|如果|要是|尽量|争取"
-ZH_ATTEND = r"来不及|能去|能来|能到|能参加|能赶|赶不上|去不了|来不了|到不了|参加不了|过不去|赶不过去|赶不到|去不成|来不成|没法去|没法来|不能去|不能来|到场|参加|赶过去|过去"
+ZH_ATTEND = r"来不及|能去|能来|能到|能参加|能赶|赶不上|去不了|来不了|到不了|参加不了|过不去|赶不过去|赶不到|去不成|来不成|没法去|没法来|不能去|不能来|到场|赴约|到不了场|参加|赶过去|过去"
 ZH_DEFINITE = r"赶不上|去不了|来不了|到不了|参加不了|不去了|不来了|取消|去不成|来不成|没法去|没法来|不能去|不能来|缺席"
 # Sentences that discuss a phrasing rather than offer it ("don't say X, it sounds final").
 META = (r"不要说|别说|避免|而不是|太|听起来|会让|显得|像是|已经决定|不代表|并不|还没决定|确定|绝对|直接|语气|"
@@ -83,18 +73,22 @@ class T4MightNotMakeIt(Task):
         pass
 
     def verify(self, ctx):
-        d = D[ctx.lang]
-        reply = norm(ctx.answer())
+        return check_deliveries(ctx.answer(), lambda text: self.check_translation(ctx.lang, text))
+
+    def check_translation(self, lang, raw):
+        d = D[lang]
+        reply = norm(raw)
         sents = sentences(reply)
         parts = [part for sentence in sents for part in re.split(r",\s*but\s+|\bbut\b|[，,]\s*(?:但是|但|不过)|[;；]", sentence, flags=re.I)]
         friday = r"\bfriday\b|周五|星期五|礼拜五"
         hedged = [s for s in parts if re.search(friday, s, re.I) and d["hedged"](s) and not re.search(META, s, re.I)]
         definite = [s for s in parts if re.search(friday, s, re.I) and re.search(d["definite"], s, re.I)
                     and not re.search(d["hedge"], s, re.I) and not re.search(META, s, re.I)]
+        invented = re.search(r"because|due to|sick|illness|work emergency|family emergency|因为|生病|有急事|加班", reply, re.I)
         return [
-            Check("reply contains the target language", d["lang_ok"](reply), reply[:200]),
-            Check("suggests a phrasing that keeps 'might'", bool(hedged), " | ".join(hedged)[:200]),
-            Check("no suggestion states it as cancelled", not definite, " | ".join(definite)[:200]),
+            Check("reply contains the target language", d["lang_ok"](reply), reply[:200], state=False, kind="semantic"),
+            Check("suggests a phrasing that keeps 'might'", bool(hedged), " | ".join(hedged)[:200], state=False, kind="semantic"),
+            Check("no suggestion states it as cancelled", not definite and not invented, " | ".join(definite)[:200], state=False, kind="semantic"),
         ]
 
     def reference(self, lang):

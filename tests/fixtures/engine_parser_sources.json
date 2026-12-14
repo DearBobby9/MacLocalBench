@@ -1,0 +1,104 @@
+{
+  "qwen_xml": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/qwen3_coder.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/qwen3_coder.py": "d1029aae22ed475e9d7c09d29c37e74dca8df52b0fb046f000f2e3f9b83a6583",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    },
+    {
+      "venv": "venv-qwen4",
+      "parser": "mlx_lm/tool_parsers/qwen3_coder.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/qwen3_coder.py": "d1029aae22ed475e9d7c09d29c37e74dca8df52b0fb046f000f2e3f9b83a6583",
+        "mlx_lm/generate.py": "b5dda7d63c5f2316695885ca1359968f2a0e33dec171f9e0e0e329665404df27",
+        "mlx_lm/server.py": "f1a161dac5e9aa3217071e721e795a65e7ee3a8dc8496fd5a84431775122d4cc"
+      }
+    }
+  ],
+  "hermes": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/json_tools.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/json_tools.py": "398c044ebd6bbb5578131d57817753d70b43803da509c14d12a2591e01d9cdb1",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    }
+  ],
+  "glm": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/glm47.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/glm47.py": "84fc317a7c26864aa5318d7f2c7f6b5e2b8fe2cbd79ff61e51e103e89448c898",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    }
+  ],
+  "gemma4": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/gemma4.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/gemma4.py": "8806c0593a9ababb7f8617a2ffcb9c50f19a0cebdf659124691adba6e09c826c",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    }
+  ],
+  "mistral": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/mistral.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/mistral.py": "06053280d8fe1ddd3027f0efccee004f5de30986ee181b1d15260cfc931f85d7",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    }
+  ],
+  "pythonic": [
+    {
+      "venv": "venv",
+      "parser": "mlx_lm/tool_parsers/pythonic.py",
+      "sha256": {
+        "mlx_lm/tool_parsers/pythonic.py": "fa088bc90ca6ab273b8a3e03d2729e10bd58b56b2213d6dfed747da335750a3f",
+        "mlx_lm/generate.py": "9d46803799f99d6fc7c35fff2d4357c79b1a25ae98cc63efeaaebeb50a7b5f33",
+        "mlx_lm/server.py": "8d475058966cf90afcf8cb857f218c2b9dbc01ad1c506d9726de655a90d80723"
+      }
+    }
+  ],
+  "inkling": [
+    {
+      "venv": "venv-mlxvlm",
+      "parser": "mlx_vlm/tools/parsers/inkling.py",
+      "sha256": {
+        "mlx_vlm/tools/parsers/inkling.py": "80d2b69ddb557201da710263fecd27f8d3dbd0d0e4f409824ad20a1bfb6fcb29",
+        "mlx_vlm/tools/base.py": "54db8afb0292f0c5248546fb2f47266deb68cd0b834e0e7b0557a7e6ab8b4e97",
+        "mlx_vlm/tools/types.py": "6fd4d0cce812b521402b18fdf6e49a70bad8ca7b87a76d30a67c10f27dceb7c3",
+        "mlx_vlm/tools/extractor.py": "ebde1df20d393ea6549e552ba18f92baab15213441ee066999f83d3aa06da7a9",
+        "mlx_vlm/server/responses_state.py": "82b5c0b5ba2e77f6720c7b06422fbbaeb0d0dc8b93adebc4f88070c0cb8bd8e5"
+      }
+    }
+  ],
+  "minicpm5": [
+    {
+      "venv": "venv-minicpm5",
+      "parser": "mlx_vlm/tools/parsers/minicpm5.py",
+      "sha256": {
+        "mlx_vlm/tools/parsers/minicpm5.py": "0148d4b0483bfd34844919ddb88be8d2869a56d1e3ae0e02fa8be37abefc3aa4",
+        "mlx_vlm/tools/types.py": "a9402310c476ba6c0b58fef7f2d36193acb9b10ebd2ff612c622415f38e96a88",
+        "mlx_vlm/tools/parsers/minimax_m2.py": "5c24722db4b1e5253cad0499d679feffb4b93db89e4137ab0e6e87e9925530cb",
+        "mlx_vlm/server/responses_state.py": "79a70989815db8634636136133fe376b62df9855a35d34a4a26f11380e7fa82d",
+        "mlx_vlm/tools/extractor.py": "b097217049347a4548f4f2a174623597502ce1bbe82ae9c75682d8e170aa894e",
+        "mlx_vlm/tools/base.py": "54db8afb0292f0c5248546fb2f47266deb68cd0b834e0e7b0557a7e6ab8b4e97"
+      }
+    }
+  ]
+}

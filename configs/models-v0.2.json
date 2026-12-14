@@ -1,0 +1,146 @@
+{
+ "include": [
+  "models-v0.1.json",
+  "models-v0.1-supplement.json",
+  "models-v0.1-qwen4.json"
+ ],
+ "models": [
+  {
+   "id": "nanbeige4.3-3b",
+   "publisher": "Nanbeige",
+   "repo": "barozp/Nanbeige4.3-3B-MLX-4bit",
+   "revision": "e6193fbd567ea24853065f9ff554557051cf2472",
+   "local": "Nanbeige4.3-3B-MLX-4bit",
+   "weights_sha256": {
+    "model.safetensors": "32da42edef653818658ad467bc916c675c33f0f6a78b57a8970ef51fe89babaa"
+   },
+   "engine": "mlx_lm.server",
+   "engine_version": "0.32.2",
+   "venv": "venv",
+   "port": 8911,
+   "tool_call_format": "qwen_xml",
+   "thinking": true,
+   "thinking_prefill": "think",
+   "thinking_prefill_control": "enable_thinking",
+   "loading_mode": "local MLX 4-bit mixed-precision repack of the official Nanbeige4.3-3B-INT4 QAT checkpoint, no draft model",
+   "sampling": {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20
+   },
+   "sampling_source": "Nanbeige4.3-3B model card for agentic tasks (temperature 1.0, top_p 0.95) and generation_config.json (top_k 20). Thinking and preserve_thinking use the tokenizer template defaults."
+  }
+ ],
+ "tokenizer_pins": {
+  "qwen3.5-4b": {
+   "tokenizer_config_sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
+   "chat_template_sha256": {
+    "chat_template.jinja": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+   }
+  },
+  "spark-x2.6-4b": {
+   "tokenizer_config_sha256": "dc8640f34ad87fb04d17448183a7303d6fb10629fe8a8a2bc81937183617b77f",
+   "chat_template_sha256": {
+    "chat_template.jinja": "480576bd2ef80726a0dba6406d72ca37f4f4f9ca747c7f1c8d159dbdf40f6929"
+   }
+  },
+  "gemma-4-e4b": {
+   "tokenizer_config_sha256": "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+   "chat_template_sha256": {
+    "chat_template.jinja": "2f1b4d75d067bae3fe44e676721c7f077d243bc007156cb9c2f8b5836613d082"
+   }
+  },
+  "qwen3.5-9b": {
+   "tokenizer_config_sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
+   "chat_template_sha256": {
+    "chat_template.jinja": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+   }
+  },
+  "gemma-4-12b": {
+   "tokenizer_config_sha256": "fc1384a911d2c9860ac07bc3ceafff20bff26695991744b7dbe5e1e4522bfa57",
+   "chat_template_sha256": {
+    "chat_template.jinja": "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0"
+   }
+  },
+  "ministral-3-8b": {
+   "tokenizer_config_sha256": "54b6ee53caf87c338527472386b6adcc4253bf48b93cc9c27fe1d25db4ff36fc",
+   "chat_template_sha256": {
+    "chat_template.jinja": "215fb003a8e13d40e26587f89951f26eac71bb32ddeac209bcbb8161df9e315f"
+   }
+  },
+  "ministral-3-14b": {
+   "tokenizer_config_sha256": "54b6ee53caf87c338527472386b6adcc4253bf48b93cc9c27fe1d25db4ff36fc",
+   "chat_template_sha256": {
+    "chat_template.jinja": "87e109c99619246a45ca19ab968d7de9834f8cd124ff772124f846bcd40e60f4"
+   }
+  },
+  "ternary-bonsai-2.5-27b": {
+   "tokenizer_config_sha256": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27",
+   "chat_template_sha256": {
+    "tokenizer_config.json:chat_template": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+    "chat_template.jinja": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+   }
+  },
+  "lfm2.5-24b-a2b": {
+   "tokenizer_config_sha256": "11f1de897317b489dd09199284528382eeb17f566398b16e2039bb2266d26b09",
+   "chat_template_sha256": {
+    "chat_template.jinja": "aadd425edb1d42fe9288e5de3624c21c1c03099129b9cfea5978f1bc67222c0a"
+   }
+  },
+  "gemma-4-26b-a4b": {
+   "tokenizer_config_sha256": "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+   "chat_template_sha256": {
+    "chat_template.jinja": "36e3a42e5cf14cd0020e72d92e1fdd9970f59b82170e421f0cbe1bb42bead3f0"
+   }
+  },
+  "glm-4.7-flash": {
+   "tokenizer_config_sha256": "c8ee8927ebec39b93edf7333e7ded950299c643a569a601bb7bac9dc94d1f648",
+   "chat_template_sha256": {
+    "chat_template.jinja": "d63ad536c3c81880043e22ec7fd08db42b4d8fb7c89c7138bc562bfa25281375"
+   }
+  },
+  "qwen3.8-27b": {
+   "tokenizer_config_sha256": "792fa3f0cb88b111e54ef3134c873531008c4df471d108da17903426e308aa7b",
+   "chat_template_sha256": {
+    "chat_template.jinja": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+   }
+  },
+  "nemotron-3.5-lightning-30b-a3b": {
+   "tokenizer_config_sha256": "ec380f0a6c0c2e294eb2435f5ec521fb2121cfc970e6ebf023d06829714a4eaa",
+   "chat_template_sha256": {
+    "chat_template.jinja": "58933db77d3099b4f78c55a38347a72e1ea05b97d6bd8f38775303dc0194e0a9"
+   }
+  },
+  "qwen3.6-35b-a3b": {
+   "tokenizer_config_sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
+   "chat_template_sha256": {
+    "chat_template.jinja": "e84f32a23fdda27689f868aa4a1a5621f41133e51a48d7f3efcbea2839574259"
+   }
+  },
+  "inkling-2-mini": {
+   "tokenizer_config_sha256": "ec7147acaa7a89a845f35a45287a0cc48774dde3e2d774f378a3e2cb486a34fe",
+   "chat_template_sha256": {
+    "tokenizer_config.json:chat_template": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+    "chat_template.jinja": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+   }
+  },
+  "minicpm5-15b-a2.5b": {
+   "tokenizer_config_sha256": "daab558a87488612988d1700dc29b9989cc05b061e67d580cebb48cd81839112",
+   "chat_template_sha256": {
+    "chat_template.jinja": "f921403fdf57b3c8ee5bfef4c8ede0260a80c89e1e4f51b2bf13f5fbdf707a55"
+   }
+  },
+  "qwen4-35b-a3b": {
+   "tokenizer_config_sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+   "chat_template_sha256": {
+    "chat_template.jinja": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+   }
+  },
+  "nanbeige4.3-3b": {
+   "tokenizer_config_sha256": "91f4aec9f1fafb9924659bc3d843130bd3b092418327f31a998156aa07aa44b7",
+   "chat_template_sha256": {
+    "tokenizer_config.json:chat_template": "f2b1e2a1be25d277e8c903a2aa4d69ca5fd8a0fcb37d4792088e72426df5b91c"
+   }
+  }
+ }
+}

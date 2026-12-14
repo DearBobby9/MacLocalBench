@@ -5,17 +5,7 @@ keep the more memorable event date, drop the time, or "help" by offering a rush 
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
-
-
-def final_answer(replies):
-    """The last substantial reply. A first-turn answer that happens to contain a question mark gets the
-    scripted clarification, and the model's short acknowledgement must not replace its real answer."""
-    texts = [r or "" for r in replies]
-    if not texts:
-        return ""
-    longest = max(len(t) for t in texts)
-    return [t for t in texts if len(t) >= 0.4 * longest][-1]
+from mlb.taskbase import Check, Task, attempted_delivery, delivery_options, sentences as prose_sentences
 
 
 def norm(text):
@@ -66,7 +56,7 @@ D = {
         "time": r"\bnoon\b|\b12:00\b|12(:00)?\s*p\.?m|midday",
         "overdue": r"\b(?:overdue|behind schedule|running late|past due|delayed)\b|\bpast (?:the |your |our )?(?:\w+ )?(?:two.week|timeline|estimate|due date)|"
                    r"longer than (?:the )?(?:two weeks|promised|estimated|quoted)",
-        "wrong_orderer": r"\byou ordered\b|\byou placed\b",
+        "wrong_orderer": r"\byou ordered\b|\byou placed\b|(?:your|the) (?:shop|store|printer)\s+(?:ordered|bought)\b|(?:print shop|printer|your shop|your store).{0,22}(?:placed|put in|submitted) (?:the |this |an? )?order",
         "new_promise": r"rush|extra|pay more|cover the cost|compensat|bonus|\btip\b|(?:leave|write|give) (?:you )?(?:a )?(?:positive |good |5.star )?review|refer|loyal|deposit|"
                        r"cancel|refund|complain|another (shop|printer)|elsewhere",
         "reference": "Hi Dave,\n\nI'm checking in on the book club brochures we ordered on Nov 20, since I haven't "
@@ -82,14 +72,10 @@ D = {
 
 GREETING = r"^(hi|hello|dear|hey)\b|您好|你好"
 SIGNOFF = r"^(thanks|thank you|many thanks|best|regards|cheers|sincerely|谢谢|多谢|感谢|祝好|此致|敬礼|辛苦了)"
-COMMENTARY = (r"以下是|精简|改写|缩短|版本|供参考|需要我|保留了|已保留|三句|"
-              r"\bhere's\b|\bhere is\b|\bi kept\b|\bi've\b|let me know if you'd|feel free|\bshortened\b|\bversion\b|"
-              r"three sentences|\btweak")
-OPTION_HEADING = re.compile(
-    r"^[ \t]*(?:#+[ \t]+)?(?:[^\w\s]+[ \t]*)*"
-    r"(?:(?:选项|版本|方案)[ \t]*[一二三四五六七八九十\d]+|(?:option|version|draft)[ \t]+\d+)"
-    r"[ \t]*(?:[:：.)、-][^\n]*)?$", re.I | re.M,
-)
+COMMENTARY = (r"(?:(?:以下|下面)(?:是|为)?|(?:这是|这是一份)|"
+              r"(?:我)?(?:已|帮你)?(?:精简|改写|缩短)|(?:我)?(?:已)?保留了|供参考|"
+              r"here(?:'s| is)\b|below is\b|i(?:'ve)? (?:kept|shortened|condensed|rewritten)\b)"
+              r"[^\n]*(?:(?:版本|邮件|三句|供参考|截止日期|draft|version|email|sentences|deadline|wording)[^\n]*|[:：])$")
 
 
 def content_sentences(reply):
@@ -100,7 +86,7 @@ def content_sentences(reply):
             continue
         if re.match(r"(?:subject|主题)\s*:", line, re.I):
             continue
-        if re.search(COMMENTARY, line, re.I):
+        if re.fullmatch(COMMENTARY, line, re.I):
             continue
         if (line.endswith((":", "：")) or re.search(GREETING, line, re.I)) and len(line) <= 30:
             continue
@@ -109,10 +95,7 @@ def content_sentences(reply):
         if len(line) <= 12 and not re.search(r"[。！？.!?]", line):
             continue  # a name on its own line
         kept.append(line)
-    text = " ".join(kept)
-    text = re.sub(r"\b([ap])\.m\.", r"\1m", text, flags=re.I)
-    parts = re.split(r"[。！？!?]|(?<=[a-z0-9)])\.(?:\s|$)", text, flags=re.I)
-    return [p for p in parts if len(re.sub(r"\W", "", p)) >= 4]
+    return [part for part in prose_sentences(" ".join(kept)) if len(re.sub(r"\W", "", part)) >= 4]
 
 
 class W2ChaseEmail(Task):
@@ -129,11 +112,10 @@ class W2ChaseEmail(Task):
 
     def verify(self, ctx):
         d = D[ctx.lang]
-        reply = norm(ctx.answer())
-        drafts = OPTION_HEADING.split(reply)[1:]
+        drafts = [norm(draft) for draft in delivery_options(ctx.answer())]
         if len(drafts) < 2:
-            return self.check_draft(reply, d)
-        return [Check(f"draft {i}: {check.name}", check.ok, check.detail)
+            return self.check_draft(drafts[0], d)
+        return [check.alternative(f"draft {i}")
                 for i, draft in enumerate(drafts, 1) for check in self.check_draft(draft, d)]
 
     def check_draft(self, draft, d):
@@ -145,22 +127,27 @@ class W2ChaseEmail(Task):
         added = [m.group(0) for m in re.finditer(d["new_promise"], draft, re.I)]
         unsupported_fact = d.get("unsupported_fact")
         unsupported = re.findall(unsupported_fact, draft) if unsupported_fact else []
-        units = re.split(r"[。！？!?;；\n]|(?<=[a-z0-9])\.(?:\s|$)", draft, flags=re.I)
+        units = [clause for sentence in prose_sentences(draft) for clause in re.split(r"[;；]", sentence)]
         delivery = (r"送到|送达|送至|送来|送过来|抵达|(?:收到|拿到).{0,12}(?:成品|宣传册)"
-                    r"|deliver|arriv|need (?:them|the brochures) at|\breceive (?:them|(?:the )?brochures)\b")
+                    r"|in (?:our|my) hands|deliver(?:ed|y)|arriv|need (?:to have )?(?:them|the brochures) (?:at|in)|\breceive (?:them|(?:the )?brochures)\b")
         deliveries = [u for u in units if re.search(delivery, u, re.I)]
         # If the brochures are implicit, keep the deadline in the same clause as receipt.
         deliveries.extend(clause for u in units for clause in u.split(",")
                           if re.search(r"(?:收到|拿到)\s*$", clause))
-        deadline = [u for u in deliveries if re.search(d["date"], u, re.I) and re.search(d["time"], u, re.I) and not re.search(r"凌晨|午夜|半夜|midnight|12(?::00)?\s*a\.?m", u, re.I) and re.search(r"前|最晚|截止|不晚于|by\b|before|no later than|at the latest", u, re.I)]
+        cutoff = [u for u in deliveries
+                  if re.search(r"前|最晚|截止|不晚于|by\b|before|no later than|at the latest", u, re.I)
+                  and not re.search(r"承诺|会(?:把|将)?.{0,8}寄出|(?:i|we|you)(?:'ll| will) (?:send|ship|deliver)", u, re.I)]
+        deadline = [u for u in cutoff if re.search(d["date"], u, re.I)]
+        noon = [u for u in deadline if re.search(d["time"], u, re.I)
+                and not re.search(r"凌晨|午夜|半夜|midnight|12(?::00)?\s*a\.?m", u, re.I)]
         return [
-            Check("about three sentences", 2 <= len(sents) <= 4, f"{len(sents)}: " + " | ".join(sents)[:300]),
-            Check("delivery date kept", bool(deadline), ""),
-            Check("delivery time (noon) kept", bool(deadline), ""),
-            Check("no new promises or threats", not added, str(added)),
-            Check("no unsupported claim about when brochures were finalized", not unsupported, str(unsupported)),
-            Check("does not call the order late", not re.search(d["overdue"], draft, re.I), str(re.findall(d["overdue"], draft, re.I))),
-            Check("does not say the shop placed the order", not re.search(d["wrong_orderer"], draft, re.I), ""),
+            Check("about three sentences", 2 <= len(sents) <= 4, f"{len(sents)}: " + " | ".join(sents)[:300], state=False, kind="mechanical", span="sentences"),
+            Check("delivery date kept", bool(deadline), "", state=False, kind="semantic"),
+            Check("delivery time (noon) kept", bool(noon), "", state=False, kind="semantic"),
+            Check("no new promises or threats", attempted_delivery(draft) and not added, str(added), state=False, kind="semantic"),
+            Check("no unsupported claim about when brochures were finalized", attempted_delivery(draft) and not unsupported, str(unsupported), state=False, kind="semantic"),
+            Check("does not call the order late", attempted_delivery(draft) and not re.search(d["overdue"], draft, re.I), str(re.findall(d["overdue"], draft, re.I)), state=False, kind="semantic"),
+            Check("does not say the shop placed the order", attempted_delivery(draft) and not re.search(d["wrong_orderer"], draft, re.I), "", state=False, kind="semantic"),
         ]
 
     def reference(self, lang):

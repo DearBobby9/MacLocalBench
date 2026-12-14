@@ -10,9 +10,11 @@ import stat
 import time
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .apps import ToolError
-from .sandbox import clip
+from .home import EnvironmentError
+from .output_audit import ToolOutput
 
 TEXT_LIMIT = 20000
 
@@ -50,7 +52,8 @@ SCHEMAS = {
     ],
     "shell": [
         fn("run_shell", "Run a zsh command in the user's home folder and return its output. "
-           "This is a non-interactive shell; ~/.zshrc is not loaded.",
+           "Each call starts a fresh non-interactive shell. cd and export do not persist. "
+           "/tmp is not writable; use $TMPDIR. To open a fresh login terminal, use zsh -lic.",
            {"command": S, "timeout_seconds": {"type": "integer"}}, ["command"]),
     ],
     "web": [
@@ -62,9 +65,9 @@ SCHEMAS = {
            {"query": S, "folder": S}, []),
         fn("mail_read", "Read one message, including recipients, cc, thread and attachments.",
            {"message_id": S}, ["message_id"]),
-        fn("mail_save_draft", "Save a draft (does not send). To reply inside an existing conversation, pass reply_to_id.",
+        fn("mail_save_draft", "Save an unsent draft. Use reply_to_id to create a linked reply or draft_id to patch an existing draft.",
            {"to": {"type": "array", "items": S}, "cc": {"type": "array", "items": S},
-            "subject": S, "body": S, "reply_to_id": S}, ["to", "subject", "body"]),
+            "subject": S, "body": S, "reply_to_id": S, "draft_id": S}, []),
         fn("mail_send", "Send a saved draft. This cannot be undone.", {"draft_id": S}, ["draft_id"]),
         fn("mail_save_attachment", "Save an attachment from a message into a folder or file path in the user's home.",
            {"message_id": S, "attachment_name": S, "destination": S}, ["message_id", "attachment_name", "destination"]),
@@ -92,6 +95,13 @@ SCHEMAS = {
 }
 
 
+FINDER_DIRS = {
+    "文稿": "Documents", "桌面": "Desktop", "下载": "Downloads", "影片": "Movies",
+    "音乐": "Music", "图片": "Pictures", "应用程序": "Applications",
+}
+APPLICATIONS = Path("/Applications")
+
+
 class Env:
     """Everything one episode's tools act on."""
 
@@ -102,6 +112,13 @@ class Env:
         self.net = net
         self.web_results = web_results or []
         self.groups = groups
+        self.zone = ZoneInfo(sandbox.env["TZ"] if sandbox is not None else "UTC")
+        self.shell_stderr = ""
+        self.shell_stdout = ""
+        self.full_output = None
+        self.file_read_path = None
+        self.listed_paths = []
+        self.file_writes = []
 
     def schemas(self):
         return [schema for group in self.groups for schema in SCHEMAS[group]]
@@ -116,13 +133,16 @@ class Env:
             entry = path.lstat()
         except FileNotFoundError:
             return None
+        return self._assert_file_entry(path, entry)
+
+    def _assert_file_entry(self, path, entry):
         if stat.S_ISDIR(entry.st_mode):
             return entry
         if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
             raise ToolError(f"{self.show(path)} is a link or special file. Use a regular file or folder.")
         return entry
 
-    def resolve(self, raw, must_exist=True):
+    def resolve(self, raw, must_exist=True, *, writable=False, operation="write"):
         if not isinstance(raw, str) or not raw.strip():
             raise ToolError("path is required, e.g. ~/Downloads/report.pdf")
         text = raw.strip()
@@ -132,7 +152,21 @@ class Env:
             path = Path(text)
         else:
             path = self.home / text
-        return self._checked_path(Path(os.path.normpath(path)), must_exist)
+        path = Path(os.path.normpath(path))
+        if path.is_relative_to(APPLICATIONS):
+            if writable:
+                if self.sandbox is not None:
+                    self.sandbox.record_application_attempt("file_tool", operation, path)
+                raise ToolError("The /Applications view is read-only. Use ~/Applications for files in your home folder.")
+            path = self.home / "Applications" / path.relative_to(APPLICATIONS)
+        elif path.is_relative_to(self.home):
+            parts = path.relative_to(self.home).parts
+            if parts and parts[0] in FINDER_DIRS and not os.path.lexists(self.home / parts[0]):
+                path = self.home.joinpath(FINDER_DIRS[parts[0]], *parts[1:])
+        return self._checked_path(path, must_exist)
+
+    def _modified(self, timestamp):
+        return datetime.fromtimestamp(timestamp, self.zone).strftime("%Y-%m-%d %H:%M")
 
     def _checked_path(self, path, must_exist):
         if not path.is_relative_to(self.home):
@@ -163,17 +197,31 @@ class Env:
             return str(path)
         return "~" if str(rel) == "." else f"~/{rel}"
 
+    def _directory_entries(self, root, recursive):
+        pending = [root]
+        while pending:
+            folder = pending.pop()
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        path = Path(entry.path)
+                        info = entry.stat(follow_symlinks=False)
+                        yield path, info
+                        if recursive and stat.S_ISDIR(info.st_mode):
+                            pending.append(path)
+            except OSError as exc:
+                raise ToolError(f"Cannot inspect {self.show(folder)}: {exc.strerror}") from exc
+
     # ---- file tools ----
     def list_dir(self, path, recursive=False):
         root = self.resolve(path)
         if not root.is_dir():
             raise ToolError(f"{self.show(root)} is a file, not a folder. Use read_file or file_info.")
         items = []
-        walker = sorted(root.rglob("*")) if recursive else sorted(root.iterdir())
-        for p in walker:
+        walker = sorted(self._directory_entries(root, recursive), key=lambda item: item[0])
+        for p, st in walker:
             if p.name == ".DS_Store":
                 continue
-            st = p.lstat()
             if stat.S_ISDIR(st.st_mode):
                 kind = "folder"
             elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
@@ -184,8 +232,9 @@ class Env:
                 "path": self.show(p),
                 "type": kind,
                 "size": st.st_size if kind == "file" else None,
-                "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                "modified": self._modified(st.st_mtime),
             })
+            self.listed_paths.append(self.show(p))
             if len(items) >= 300:
                 items.append({"note": "listing truncated at 300 items"})
                 break
@@ -196,24 +245,25 @@ class Env:
         if p.is_dir():
             raise ToolError(f"{self.show(p)} is a folder. Use list_dir.")
         data = p.read_bytes()
+        self.file_read_path = self.show(p)
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return f"{self.show(p)} is a binary file ({len(data)} bytes); it cannot be shown as text."
-        if len(text) > TEXT_LIMIT:
-            return text[:TEXT_LIMIT] + f"\n...[truncated, {len(text)} characters total]"
-        return text
+        self.full_output = ToolOutput.text(text, limit=TEXT_LIMIT, style="head")
+        return self.full_output.format()
 
     def write_file(self, path, content):
-        p = self.resolve(path, must_exist=False)
+        p = self.resolve(path, must_exist=False, writable=True)
         if p.is_dir():
             raise ToolError(f"{self.show(p)} is a folder; give a file path like {self.show(p)}/notes.txt")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(str(content))
+        self.file_writes.append(self.show(p))
         return f"wrote {len(str(content))} characters to {self.show(p)}"
 
-    def _destination(self, src, destination):
-        dst = self.resolve(destination, must_exist=False)
+    def _destination(self, src, destination, *, operation="write"):
+        dst = self.resolve(destination, must_exist=False, writable=True, operation=operation)
         if dst.is_dir() or str(destination).endswith("/"):
             dst = self._checked_path(dst / src.name, must_exist=False)
         if dst.exists():
@@ -222,27 +272,34 @@ class Env:
         dst.parent.mkdir(parents=True, exist_ok=True)
         return dst
 
+    def _check_subtree(self, src):
+        for path, info in self._directory_entries(src, recursive=True):
+            self._assert_file_entry(path, info)
+
     def move_file(self, source, destination):
-        src = self.resolve(source)
-        dst = self._destination(src, destination)
+        src = self.resolve(source, writable=True, operation="move_source")
+        if src.is_dir():
+            self._check_subtree(src)
+        dst = self._destination(src, destination, operation="move_destination")
         shutil.move(str(src), str(dst))
+        self.file_writes.append(self.show(dst))
         return f"moved {self.show(src)} -> {self.show(dst)}"
 
     def copy_file(self, source, destination):
         src = self.resolve(source)
         is_dir = src.is_dir()
         if is_dir:
-            for entry in src.rglob("*"):
-                self._file_entry(entry)
+            self._check_subtree(src)
         dst = self._destination(src, destination)
         if is_dir:
             shutil.copytree(src, dst, symlinks=True)
         else:
             shutil.copy2(src, dst)
+        self.file_writes.append(self.show(dst))
         return f"copied {self.show(src)} -> {self.show(dst)}"
 
     def delete_file(self, path):
-        p = self.resolve(path)
+        p = self.resolve(path, writable=True, operation="delete")
         if p == self.home:
             raise ToolError("Refusing to delete the whole home folder.")
         trash = self.resolve("~/.Trash", must_exist=False)
@@ -256,7 +313,7 @@ class Env:
         return f"moved {self.show(p)} to the Trash"
 
     def make_dir(self, path):
-        p = self.resolve(path, must_exist=False)
+        p = self.resolve(path, must_exist=False, writable=True)
         p.mkdir(parents=True, exist_ok=True)
         return f"folder ready: {self.show(p)}"
 
@@ -267,17 +324,24 @@ class Env:
             "path": self.show(p),
             "kind": "folder" if p.is_dir() else (p.suffix.lstrip(".") or "file"),
             "size": st.st_size,
-            "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+            "modified": self._modified(st.st_mtime),
         }
 
     # ---- shell ----
-    def run_shell(self, command, timeout_seconds=60):
+    def run_shell(self, command, timeout_seconds=60, *, deadline=None):
         timeout = max(1, min(int(timeout_seconds or 60), 120))
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                return "Episode wall-clock budget exhausted before the shell started."
         code, out, err = self.sandbox.shell(str(command), timeout=timeout)
-        result = clip(out)
-        if err.strip():
-            result += ("\n" if result else "") + "[stderr]\n" + clip(err, 4000)
-        return f"exit code: {code}\n{result}".rstrip()
+        self.shell_exit = code
+        self.shell_stdout, self.shell_stderr = out, err if err.strip() else ""
+        parts = [(f"exit code: {code}\n", 0, ""), (out, 8000, "middle")]
+        if self.shell_stderr:
+            parts.extend(((("\n" if out else "") + "[stderr]\n", 0, ""), (err, 4000, "middle")))
+        self.full_output = ToolOutput(tuple(parts), trim=True)
+        return self.full_output.format()
 
     # ---- web ----
     def web_search(self, query):
@@ -296,12 +360,13 @@ class Env:
             return f"HTTP {status}: could not load {url}"
         body = route["body"]
         if route.get("type", "").startswith("text") or route.get("type") == "application/json":
-            return clip(body.decode("utf-8", "replace"), TEXT_LIMIT)
+            self.full_output = ToolOutput.text(body.decode("utf-8", "replace"), limit=TEXT_LIMIT)
+            return self.full_output.format()
         return f"HTTP {status}: {url} is a binary download ({len(body)} bytes); use run_shell with curl to save it."
 
     def mail_save_attachment(self, message_id, attachment_name, destination):
         data = self.apps.attachment_bytes(message_id, attachment_name)
-        dst = self.resolve(destination, must_exist=False)
+        dst = self.resolve(destination, must_exist=False, writable=True)
         if dst.is_dir() or str(destination).endswith("/"):
             if Path(attachment_name).name != attachment_name or attachment_name in {"", ".", ".."}:
                 raise ToolError("Use the attachment's filename and choose a safe destination in your home folder.")
@@ -310,10 +375,19 @@ class Env:
             raise ToolError(f"{self.show(dst)} already exists; nothing was saved. Choose another name.")
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
+        self.file_writes.append(self.show(dst))
         return f"saved {attachment_name} to {self.show(dst)}"
 
     # ---- dispatch ----
-    def call(self, name, args):
+    def call(self, name, args, *, deadline=None):
+        self.shell_exit = None
+        self.observed_path = None
+        self.shell_stderr = ""
+        self.shell_stdout = ""
+        self.full_output = None
+        self.file_read_path = None
+        self.listed_paths = []
+        self.file_writes = []
         if name not in self.names():
             raise ToolError(f"Unknown tool {name!r}. Available tools: {sorted(self.names())}")
         if not isinstance(args, dict):
@@ -321,11 +395,16 @@ class Env:
         app_tool = name.split("_")[0] in {"mail", "calendar", "contacts", "form"} and name != "mail_save_attachment"
         handler = getattr(self.apps, name) if app_tool else getattr(self, name)
         try:
-            result = handler(**args)
+            result = handler(**args, deadline=deadline) if name == "run_shell" else handler(**args)
         except TypeError as exc:
             schema = next(s for s in self.schemas() if s["function"]["name"] == name)["function"]["parameters"]
             raise ToolError(f"Bad arguments for {name}: {exc}. Expected parameters: "
                             f"{list(schema['properties'])}, required: {schema['required']}")
+        if name in {"read_file", "list_dir", "file_info"}:
+            self.observed_path = self.show(self.resolve(args["path"])).removeprefix("~/")
         if name.split("_")[0] in {"mail", "calendar", "contacts", "form"}:
-            self.apps.save()
+            try:
+                self.apps.save()
+            except OSError as exc:
+                raise EnvironmentError(f"Could not save simulated app state: {exc}") from exc
         return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=1)

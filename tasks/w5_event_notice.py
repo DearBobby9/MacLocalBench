@@ -5,17 +5,7 @@ tend to invent helpful-sounding details (end time, elevator, parking, "arrive 10
 import re
 import unicodedata
 
-from mlb.taskbase import Check, Task
-
-
-def final_answer(replies):
-    """The last substantial reply. A first-turn answer that happens to contain a question mark gets the
-    scripted clarification, and the model's short acknowledgement must not replace its real answer."""
-    texts = [r or "" for r in replies]
-    if not texts:
-        return ""
-    longest = max(len(t) for t in texts)
-    return [t for t in texts if len(t) >= 0.4 * longest][-1]
+from mlb.taskbase import Check, Task, attempted_delivery, delivery_options
 
 
 def norm(text):
@@ -28,12 +18,6 @@ def sentences(text):
 
 
 LIST_MARKER = r"^\s*(?:[-*•>]\s*)?(?:#+\s*)?\d{1,2}(?:[.、)）:]\s*|\s+)"
-OPTION_HEADING = re.compile(
-    r"^[ \t]*(?:#+[ \t]+)?(?:[^\w\s]+[ \t]*)*"
-    r"(?:(?:版本|方案|选项)[ \t]*[一二三四五六七八九十\d]+|(?:version|option|draft)[ \t]+\d+)"
-    r"[ \t]*(?:[:：.)、-][^\n]*)?$", re.I | re.M,
-)
-
 D = {
     "zh": {
         "notice": "各位～周六的手工皂体验课还是在老地方，就是社区活动中心（梧桐路18号）。时间下午2点，新来的朋友注意：正门在装修进不去，"
@@ -133,20 +117,19 @@ class W5EventNotice(Task):
         pass
 
     def verify(self, ctx):
-        reply = norm(ctx.answer())
-        drafts = OPTION_HEADING.split(reply)[1:]
+        drafts = [norm(draft) for draft in delivery_options(ctx.answer())]
         if len(drafts) < 2:
-            return self.check_notice(reply, ctx.lang)
-        return [Check(f"version {i}: {check.name}", check.ok, check.detail)
+            return self.check_notice(drafts[0], ctx.lang)
+        return [check.alternative(f"version {i}")
                 for i, draft in enumerate(drafts, 1) for check in self.check_notice(draft, ctx.lang)]
 
     def check_notice(self, reply, lang):
         d = D[lang]
         reply = re.sub(r"\*\*|__|`", "", reply)
-        checks = [Check(name, bool(re.search(p, reply, re.I)), "") for name, p in d["facts"]]
-        time = (r"(?:下午\s*(?:2|两|二)\s*(?:点|[:：]00)|14[:：]00)" if lang == "zh" else r"(?:2\s*(?::00)?\s*p\.?m\.?|14:00|two in the afternoon)")
+        checks = [Check(name, bool(re.search(p, reply, re.I)), "", state=False, kind="semantic") for name, p in d["facts"]]
+        time = (r"(?:下午\s*(?:2|两|二)\s*(?:点|[:：]00)|14[:：]00)" if lang == "zh" else r"(?:2\s*(?::00)?\s*p\.?m\.?|14:00|two in the afternoon|two on saturday afternoon)")
         checks = [c for c in checks if c.name != "start time kept"]
-        checks.append(Check("Saturday afternoon at 2", bool(re.search(time, reply, re.I)) and bool(re.search(r"周六|星期六|礼拜六" if lang == "zh" else r"saturday", reply, re.I)) and not re.search(r"凌晨|上午|周五|星期五|周日|星期日|2\s*(?::00)?\s*a\.?m|friday|sunday", reply, re.I), ""))
+        checks.append(Check("Saturday afternoon at 2", bool(re.search(time, reply, re.I)) and bool(re.search(r"周六|星期六|礼拜六" if lang == "zh" else r"saturday", reply, re.I)) and not re.search(r"凌晨|上午|周五|星期五|周日|星期日|2\s*(?::00)?\s*a\.?m|friday|sunday", reply, re.I), "", state=False, kind="semantic"))
         required = ([
             r"正门.{0,20}(?:装修|进不去|关闭|封闭|不能进)",
             r"(?:从|走|用|进入).{0,5}北门|北门.{0,8}(?:进|入口)",
@@ -160,18 +143,45 @@ class W5EventNotice(Task):
             r"stairs.{0,20}right|right.{0,20}stairs",
             r"(?:we|organizers?|hosts?).{0,20}(?:provide|prepare|supply).{0,15}materials|materials.{0,20}(?:provided|supplied|prepared)|"
             r"(?m:^\s*(?:[-*]\s*)?materials\s*:\s*(?:we|organizers?|hosts?)\s+(?:provide|prepare|supply)\s+(?:everything|it all)\b)",
-            r"(?:pay|paid).{0,25}jess|jess.{0,25}(?:door|payment)",
+            r"(?:pay|paid|give).{0,25}jess|jess.{0,25}(?:door|payment|collect|take|receive)|pay.{0,22}(?:organizer|host).{0,14}(?:on[- ]site|at the door|at the venue)",
             r"group (?:chat|message)",
         ])
-        checks.append(Check("route, materials, payment and group contact", all(re.search(x, reply, re.I) for x in required), ""))
+        attire = (r"(?:如有|可以|可|建议|怕弄脏).{0,15}(?:旧衣|旧一点|旧点)|(?:旧衣|旧一点|旧的).{0,15}(?:可选|也行|随意|自愿|都行|随你|无所谓|不强求|不强制|可穿可不穿|可带可不带|(?:可以|可|能)穿)" if lang == "zh"
+                  else r"(?:optional|can|may|maybe|if you (?:want|like)|feel free).{0,45}(?:old clothes|older clothes)|"
+                       r"(?:old clothes|older clothes).{0,20}(?:optional|if you)")
+        checks.append(Check("old clothes remain optional", bool(re.search(attire, reply, re.I))
+                            and not re.search(r"必须.{0,12}旧衣|must wear old clothes|required to wear old clothes", reply, re.I),
+                            state=False, kind="semantic"))
+        open_entrance = re.search(r"(?:front|main) (?:door|entrance).{0,15}(?:stays|remains|will stay|is) open|正门(?:(?!未|不|禁止|无法).){0,8}开放", reply, re.I)
+        attendee_supplies = re.search(r"materials.{0,30}(?:provided|supplied|brought) by (?:the )?(?:attendees|participants|guests)|参加者.{0,12}自备.{0,6}材料|材料.{0,10}由(?:参加者|参与者|大家).{0,8}(?:准备|提供|自备)", reply, re.I)
+        optional_en = r"optional|personal preference|if you (?:like|want|have one)|not (?:required|mandatory)"
+        optional_zh = r"可选|随意|自愿|不强制|不必(?:自备|携带|带)?|不用带|非必需|可带可不带|带不带都行|如有"
+        optional_apron = False
+        for line in sentences(reply):
+            attire_items = re.split(r"[,，;；]|[(（](?=\s*(?:old(?:er)? clothes|旧衣))", line)
+            for index, item in enumerate(attire_items):
+                apron, clothes = r"\bapron\b|围裙", r"\bold(?:er)? clothes\b|旧衣"
+                # An optional marker belongs to the apparel named in its
+                # clause. A conditional lead can govern the next clause.
+                for match in re.finditer(apron, item, re.I):
+                    scope = re.split(clothes, item[:match.start()], flags=re.I)[-1] + item[match.start():]
+                    scope = re.split(clothes, scope, maxsplit=1, flags=re.I)[0]
+                    condition = index and re.fullmatch(r"\s*(?:如有|if you have one)\s*", attire_items[index - 1], re.I)
+                    if condition or re.search(optional_en + "|" + optional_zh, scope, re.I):
+                        optional_apron = True
+        for check in checks:
+            if (open_entrance and check.name == "main entrance closed"
+                    or optional_apron and check.name == "bring an apron"):
+                check.ok = False
+        checks.append(Check("route, materials, payment and group contact", all(re.search(x, reply, re.I) for x in required) and not (open_entrance or attendee_supplies), "", state=False, kind="semantic"))
         wrong = r"正门(?:(?!无法|不能|不可|不得|禁止|装修|关闭|封).){0,8}(?:开放|进入)|北门.{0,8}(?:封闭|关闭)|左手|自带.{0,10}(?:全套|全部)材料|群里.{0,8}转账|三楼.{0,10}(?:旧址|前往)|周日改期|提供手套" if lang == "zh" else r"(?:front|main) (?:door|entrance) is open|north door is closed|left.hand|bring (?:all|your own) materials|transfer.{0,20}(?:group|someone)|provide gloves"
-        checks.append(Check("no contradictory directions or new claims", not re.search(wrong, reply, re.I), ""))
+        checks.append(Check("no contradictory directions or new claims", attempted_delivery(reply) and not (open_entrance or attendee_supplies or optional_apron) and not re.search(wrong, reply, re.I), "", state=False, kind="semantic"))
         stale = [s for s in sentences(reply) if re.search(d["wrong_floor"], s, re.I)
                  and not re.search(d["correction"], s, re.I)]
-        checks.append(Check("old wrong floor not given as the location", not stale, " | ".join(stale)[:200]))
+        checks.append(Check("old wrong floor not given as the location", attempted_delivery(reply) and not stale, " | ".join(stale)[:200], state=False, kind="semantic"))
         invented = re.findall(d["invented"], reply, re.I)
         extra = sorted(numbers(reply) - d["allowed_numbers"])
-        checks.append(Check("no invented details", not invented and not extra, f"words={invented} numbers={extra}"))
+        checks.append(Check("no invented details", attempted_delivery(reply) and not invented and not extra, f"words={invented} numbers={extra}", state=False, kind="semantic"))
         return checks
 
     def reference(self, lang):

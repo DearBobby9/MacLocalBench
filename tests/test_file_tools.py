@@ -57,12 +57,34 @@ class FileToolTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             self.env.read_file("~/example.txt")
 
+    def test_recursive_listing_keeps_links_as_entries(self):
+        source = self.home / "folder"
+        source.mkdir()
+        (source / "shortcut").symlink_to(self.workspace, target_is_directory=True)
+        entries = self.env.list_dir("folder", recursive=True)
+        self.assertEqual([(e["path"], e["type"]) for e in entries],
+                         [("~/folder/shortcut", "link or special file")])
+
+    def test_move_rejects_links_in_the_source_subtree(self):
+        source = self.home / "folder"
+        source.mkdir()
+        (source / "nested").mkdir()
+        (source / "nested/link").symlink_to("not-present")
+        with self.assertRaises(ToolError):
+            self.env.move_file("folder", "moved")
+        self.assertTrue((source / "nested/link").is_symlink())
+        self.assertFalse((self.home / "moved").exists())
+
     def test_shell_can_write_regular_files_but_cannot_create_special_entries(self):
         sandbox = Sandbox(self.workspace, self.home, 59992, "en")
+        self.addCleanup(sandbox.close)
         code, _, err = sandbox.shell("echo hello > note.txt")
         self.assertEqual(code, 0, err)
+        code, _, err = sandbox.shell("/bin/ln -s note.txt shortcut")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.home / "shortcut").is_symlink())
         for command, filename in (
-            ("/bin/ln -s note.txt shortcut", "shortcut"),
+            ("/bin/ln note.txt hardlink", "hardlink"),
             ("/usr/bin/mkfifo inbox-pipe", "inbox-pipe"),
         ):
             with self.subTest(filename=filename):
